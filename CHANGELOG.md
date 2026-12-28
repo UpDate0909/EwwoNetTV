@@ -1,5 +1,10 @@
 # Changelog — EwwoNet TV
 
+## [2.10.269] - 2026-12-28
+- **Сохранение найденных рабочих узлов при обновлении (`versionCode 210269`):** в `AssetBootstrap.kt` убрана перезапись `verified_overseas_pool.json`, `working_sources.json`, `working_dns_pool.json`, `working_desync_strategies.json` и `knowledge_base.json` при смене версии приложения — файлы засеваются из APK только если отсутствуют или повреждены (`< 3` байт). При запуске Go-ядро (`preloadVerifiedPool` + Stage 1A) сначала перепроверяет сохранённые узлы и только потом ищет новые.
+- **Кнопка «О программе» → прямой переход на сайт:** по нажатию на «О программе» сразу открывается `https://ewwonet.ewwo.workers.dev/` в новом окне (`FLAG_ACTIVITY_NEW_TASK`), с безопасным `Toast` при отсутствии браузера на ТВ.
+- Добавлен unit-тест `AssetBootstrapTest`.
+
 ## [2.10.268] - 2026-12-28
 - **Исправлен deadlock запуска (на фото: найдено `19/3` узлов, но VPN не включался):** в Go-ядре флаг `ready_browser` всегда равен `false`, пока `MasterEnabled = false` (VPN выключен). Убрана проверка `st.readyBrowser` из `StatusFormatter.canStartVpn` и `shouldAutoRescan` — теперь используется реальный счётчик проверенных рабочих узлов `browserNodesCount >= 3`, поэтому ускорение запускается сразу после готовности пула.
 - **Очищен интерфейс ТВ по отзывам с реального экрана:**

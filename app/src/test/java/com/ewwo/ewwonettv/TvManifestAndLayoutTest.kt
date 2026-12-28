@@ -35,6 +35,6 @@ class TvManifestAndLayoutTest {
         assertTrue(layout.contains("btnAbout"))
         assertTrue(layout.contains("cardTvUpdate"))
         assertTrue(layout.contains("nextFocusDown=\"@id/btnRescan\""))
-        assertEquals("2.10.268", File("../VERSION").readText().trim())
+        assertEquals("2.10.269", File("../VERSION").readText().trim())
     }
 }

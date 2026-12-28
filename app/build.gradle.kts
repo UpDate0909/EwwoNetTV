@@ -5,7 +5,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val ewwoVersion = rootProject.file("VERSION").readText().trim().ifEmpty { "2.10.268" }
+val ewwoVersion = rootProject.file("VERSION").readText().trim().ifEmpty { "2.10.269" }
 val ewwoNdkVersion = (project.findProperty("ndkVersion") as? String)?.takeIf { it.isNotBlank() }
     ?: "27.0.12077973"
 
@@ -28,7 +28,7 @@ android {
         applicationId = "com.ewwo.ewwonettv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 210268
+        versionCode = 210269
         versionName = ewwoVersion
 
         ndk {

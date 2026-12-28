@@ -5,15 +5,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
-import android.text.method.LinkMovementMethod
-import android.text.util.Linkify
 import android.view.View
-import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -169,7 +166,7 @@ class MainActivity : AppCompatActivity() {
             pendingUpdate?.version?.let { dismissedUpdateVersion = it }
             binding.cardTvUpdate.visibility = View.GONE
         }
-        binding.btnAbout.setOnClickListener { showAboutDialog() }
+        binding.btnAbout.setOnClickListener { openUrl(getString(R.string.site_url)) }
     }
 
     private fun onPowerClicked() {
@@ -346,29 +343,15 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun showAboutDialog() {
-        val msg = """
-            EwwoNet TV v${BuildConfig.VERSION_NAME} (код ${BuildConfig.VERSION_CODE})
-
-            Разработчик и издатель: UpDate0909
-            Telegram: https://t.me/UpDate0909 (@UpDate0909)
-            Официальный сайт: https://ewwonet.ewwo.workers.dev/
-            Поддержать: https://ewwonet.ewwo.workers.dev/donate/
-        """.trimIndent()
-        val tv = TextView(this).apply {
-            text = msg
-            textSize = 15f
-            setTextColor(getColor(R.color.ewwo_text_primary))
-            setLinkTextColor(getColor(R.color.ewwo_accent))
-            setPadding(48, 32, 48, 24)
-            autoLinkMask = Linkify.WEB_URLS
-            movementMethod = LinkMovementMethod.getInstance()
+    private fun openUrl(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        }.onFailure {
+            toast("Откройте сайт: $url")
         }
-        AlertDialog.Builder(this)
-            .setTitle("О программе EwwoNet TV")
-            .setView(tv)
-            .setPositiveButton("Закрыть", null)
-            .show()
     }
 
     private fun toast(msg: String) {

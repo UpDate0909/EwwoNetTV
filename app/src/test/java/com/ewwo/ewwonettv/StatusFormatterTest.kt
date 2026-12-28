@@ -12,7 +12,7 @@ class StatusFormatterTest {
     fun parseStatusAndFormatMetrics() {
         val json = """
             {
-              "version": "2.10.268",
+              "version": "2.10.269",
               "tun_running": true,
               "youtube_desync": true,
               "active_country_name": "Германия",
@@ -33,7 +33,7 @@ class StatusFormatterTest {
         """.trimIndent()
 
         val st = StatusFormatter.parseStatus(json)
-        assertEquals("2.10.268", st.version)
+        assertEquals("2.10.269", st.version)
         assertTrue(st.tunRunning)
         assertEquals("DE Германия · VLESS", StatusFormatter.formatActiveNodeTitle(st, vpnOn = true, preparing = false))
         assertEquals("Идёт настройка...", StatusFormatter.formatActiveNodeTitle(st, vpnOn = false, preparing = true))
