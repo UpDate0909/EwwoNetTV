@@ -14,9 +14,6 @@ class PackageBootReceiver : BroadcastReceiver() {
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val stopped = prefs.getBoolean(KEY_USER_MANUALLY_STOPPED, false)
         if (!shouldAutoStart(action, stopped)) return
-        if (action == ACTION_MY_PACKAGE_REPLACED) {
-            prefs.edit().putBoolean(KEY_USER_MANUALLY_STOPPED, false).apply()
-        }
         val needsConsent = runCatching { VpnService.prepare(ctx) != null }.getOrDefault(true)
         if (needsConsent) return
         // Always starts via ACTION_WAIT_AND_START so boot never traps TV traffic before >= 3 working nodes exist.
@@ -35,8 +32,8 @@ class PackageBootReceiver : BroadcastReceiver() {
         const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
 
         fun shouldAutoStart(action: String?, userManuallyStopped: Boolean): Boolean {
+            // Do NOT auto-start on MY_PACKAGE_REPLACED: avoids hijacking TV Ethernet right after APK update.
             return when (action) {
-                ACTION_MY_PACKAGE_REPLACED -> true
                 ACTION_BOOT_COMPLETED, ACTION_QUICKBOOT_POWERON -> !userManuallyStopped
                 else -> false
             }

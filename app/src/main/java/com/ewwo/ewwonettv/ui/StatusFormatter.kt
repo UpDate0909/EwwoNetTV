@@ -36,6 +36,7 @@ object StatusFormatter {
     const val MIN_VERIFIED_NODES_FOR_VPN = 3
     const val AUTO_RESCAN_COOLDOWN_MS = 25_000L
     const val DEAD_TUNNEL_ZERO_TICKS_LIMIT = 2
+    const val PREPARE_TIMEOUT_MS = 90_000L
 
     /**
      * Checks whether the verified pool has enough real E2E-verified working nodes to start VPN.
@@ -66,6 +67,17 @@ object StatusFormatter {
         if (!vpnOn || st == null) return false
         if (st.isScanning) return false
         return st.browserNodesCount == 0 && consecutiveZeroTicks >= DEAD_TUNNEL_ZERO_TICKS_LIMIT
+    }
+
+    fun isPrepareTimedOut(
+        preparing: Boolean,
+        vpnOn: Boolean,
+        preparingStartedAtMs: Long,
+        nowMs: Long,
+        timeoutMs: Long = PREPARE_TIMEOUT_MS
+    ): Boolean {
+        if (!preparing || vpnOn || preparingStartedAtMs <= 0L) return false
+        return (nowMs - preparingStartedAtMs) >= timeoutMs
     }
 
     fun resolvePowerButtonMode(vpnOn: Boolean, preparing: Boolean): PowerButtonMode = when {
@@ -103,6 +115,11 @@ object StatusFormatter {
         )
     }
 
+    fun parseScanStarted(rawJson: String?): Boolean {
+        if (rawJson.isNullOrBlank()) return false
+        return runCatching { JSONObject(rawJson).optBoolean("started", false) }.getOrDefault(false)
+    }
+
     fun formatActiveNodeTitle(st: EwwoTvStatusState, vpnOn: Boolean, preparing: Boolean): String {
         if (preparing && !vpnOn) return "Идёт настройка..."
         if (!vpnOn) return "Готов к запуску"
@@ -111,6 +128,19 @@ object StatusFormatter {
         val prefix = if (st.activeFlag.isNotBlank()) "${st.activeFlag} " else ""
         val proto = if (st.activeProto.isNotBlank()) " · ${st.activeProto}" else ""
         return "$prefix$country$proto"
+    }
+
+    fun formatWarmupMessage(st: EwwoTvStatusState, vpnOn: Boolean, preparing: Boolean): String {
+        return when {
+            vpnOn -> "Ускорение работает"
+            preparing && st.isScanning -> "Идёт подбор рабочих маршрутов..."
+            preparing && st.browserNodesCount == 0 -> "Рабочие маршруты пока не найдены — проверка сети ТВ..."
+            preparing && st.browserNodesCount < MIN_VERIFIED_NODES_FOR_VPN -> "Проверка резервных маршрутов перед запуском..."
+            preparing -> "Подключение..."
+            st.isScanning -> "Подготовка в фоновом режиме..."
+            st.warmupDone && st.browserNodesCount == 0 -> "Нет доступных маршрутов. Проверьте интернет ТВ."
+            else -> "Нажмите «Запустить», чтобы включить ускорение."
+        }
     }
 
     fun formatActiveMetrics(st: EwwoTvStatusState): String {

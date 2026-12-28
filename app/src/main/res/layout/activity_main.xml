@@ -70,7 +70,7 @@
             android:paddingTop="6dp"
             android:paddingEnd="14dp"
             android:paddingBottom="6dp"
-            android:text="v2.10.274"
+            android:text="v2.10.275"
             android:textColor="@color/ewwo_accent"
             android:textSize="14sp"
             android:textStyle="bold" />

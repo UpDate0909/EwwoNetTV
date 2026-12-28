@@ -58,6 +58,7 @@ class EwwoVpnService : VpnService() {
         return when (intent?.action) {
             ACTION_STOP -> {
                 cancelRequested = true
+                isServiceRunningOrWaiting = false
                 stopWatchdog()
                 closePendingPfd()
                 workerThread?.interrupt()
@@ -67,6 +68,8 @@ class EwwoVpnService : VpnService() {
             }
             ACTION_WAIT_AND_START -> {
                 cancelRequested = false
+                lastStopError = null
+                isServiceRunningOrWaiting = true
                 promoteForeground("Идёт настройка EwwoNet TV...")
                 worker.execute { waitForNodesAndStart() }
                 // Do not use START_STICKY: prevents TV firmware from respawning a zombie VPN after manual stop.
@@ -74,6 +77,8 @@ class EwwoVpnService : VpnService() {
             }
             ACTION_START, null -> {
                 cancelRequested = false
+                lastStopError = null
+                isServiceRunningOrWaiting = true
                 promoteForeground("Идёт настройка EwwoNet TV...")
                 worker.execute { waitForNodesAndStart() }
                 START_NOT_STICKY
@@ -105,7 +110,11 @@ class EwwoVpnService : VpnService() {
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notif, fgsType)
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notif, fgsType)
+        }.onFailure { err ->
+            Log.e("EwwoNetTvVpn", "startForeground failed: ${err.message}")
+        }
     }
 
     /**
@@ -114,14 +123,22 @@ class EwwoVpnService : VpnService() {
      * while continuously scanning for fresh proxies.
      */
     private fun waitForNodesAndStart() {
-        if (transitionBusy) return
+        if (cancelRequested) {
+            stopVpnAndSelfInternal(onlyIfCanceled = true)
+            return
+        }
+        if (transitionBusy) {
+            broadcastState(null, stopped = false)
+            return
+        }
         transitionBusy = true
+        isServiceRunningOrWaiting = true
         workerThread = Thread.currentThread()
         try {
             if (CoreBridge.isVpnRunning()) {
                 promoteForeground("Защита EwwoNet TV активна")
                 startWatchdog()
-                broadcastState(null)
+                broadcastState(null, stopped = false)
                 return
             }
             CoreBridge.ensureInitialized(this)
@@ -135,7 +152,7 @@ class EwwoVpnService : VpnService() {
                 val now = System.currentTimeMillis()
                 if (StatusFormatter.shouldAutoRescan(st, now, lastAutoScanMs)) {
                     lastAutoScanMs = now
-                    runCatching { CoreBridge.triggerScan() }
+                    runCatching { CoreBridge.triggerScan(this) }
                 }
                 promoteForeground("Идёт настройка EwwoNet TV...")
                 try {
@@ -145,11 +162,11 @@ class EwwoVpnService : VpnService() {
                 }
             }
             if (!cancelRequested) {
-                broadcastState("Не удалось подключиться — попробуйте позже")
+                broadcastState("Не удалось подключиться — проверьте интернет на ТВ и попробуйте снова", stopped = true)
             }
             stopVpnAndSelfInternal()
         } catch (t: Throwable) {
-            broadcastState("Сбой подготовки VPN: ${t.message ?: "неизвестно"}")
+            broadcastState("Сбой подготовки VPN: ${t.message ?: "неизвестно"}", stopped = true)
             stopVpnAndSelfInternal()
         } finally {
             workerThread = null
@@ -306,10 +323,13 @@ class EwwoVpnService : VpnService() {
             Log.e("EwwoNetTvVpn", "stopVpnBlocking failed or timed out after ${STOP_TIMEOUT_MS}ms")
         }
         if (onlyIfCanceled && !cancelRequested) {
-            broadcastState(null)
+            broadcastState(null, stopped = false)
             return
         }
-        broadcastState(if (stopped) null else "Не удалось быстро закрыть туннель — повторите отключение")
+        isServiceRunningOrWaiting = false
+        val errMsg = if (stopped) null else "Не удалось быстро закрыть туннель — повторите отключение"
+        if (errMsg != null) lastStopError = errMsg
+        broadcastState(errMsg, stopped = true)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -317,6 +337,7 @@ class EwwoVpnService : VpnService() {
     override fun onRevoke() {
         super.onRevoke()
         cancelRequested = true
+        isServiceRunningOrWaiting = false
         stopWatchdog()
         closePendingPfd()
         workerThread?.interrupt()
@@ -326,6 +347,7 @@ class EwwoVpnService : VpnService() {
 
     override fun onDestroy() {
         cancelRequested = true
+        isServiceRunningOrWaiting = false
         stopWatchdog()
         releaseWarmupWakeLock()
         closePendingPfd()
@@ -336,7 +358,7 @@ class EwwoVpnService : VpnService() {
         scheduler.shutdownNow()
         worker.shutdownNow()
         stopWorker.shutdown()
-        broadcastState(null)
+        broadcastState(null, stopped = true)
         super.onDestroy()
     }
 
@@ -356,10 +378,14 @@ class EwwoVpnService : VpnService() {
         scanWakeLock = null
     }
 
-    private fun broadcastState(error: String?) {
+    private fun broadcastState(error: String?, stopped: Boolean = false) {
+        if (!error.isNullOrBlank()) {
+            lastStopError = error
+        }
         sendBroadcast(
             Intent(ACTION_VPN_STATE).apply {
                 setPackage(packageName)
+                putExtra(EXTRA_STOPPED, stopped)
                 if (!error.isNullOrBlank()) putExtra(EXTRA_ERROR, error)
             }
         )
@@ -370,9 +396,15 @@ class EwwoVpnService : VpnService() {
         const val NOTIFICATION_ID = 2001
         const val DEFAULT_MTU = 1400
         private const val WATCHDOG_INTERVAL_SEC = 15L
-        private const val WAIT_FOR_NODES_TIMEOUT_MS = 3 * 60 * 1000L
+        private const val WAIT_FOR_NODES_TIMEOUT_MS = 90_000L
         private const val STOP_TIMEOUT_MS = 5000L
         private const val REVOKE_STOP_TIMEOUT_MS = 2000L
+
+        @Volatile
+        var isServiceRunningOrWaiting: Boolean = false
+
+        @Volatile
+        var lastStopError: String? = null
         val RUSSIAN_TV_DIRECT_PACKAGES = listOf(
             "ag.tv.a24h", // 24ТВ (24h.tv)
             "ru.ivi.client", // Иви
@@ -393,10 +425,13 @@ class EwwoVpnService : VpnService() {
         const val ACTION_STOP = "com.ewwo.ewwonettv.action.STOP_VPN"
         const val ACTION_VPN_STATE = "com.ewwo.ewwonettv.action.VPN_STATE"
         const val EXTRA_ERROR = "extra_error"
+        const val EXTRA_STOPPED = "extra_stopped"
 
         fun shouldEnableIpv6Trap(hasGlobalIpv6: Boolean): Boolean = hasGlobalIpv6
 
         fun start(context: Context) {
+            isServiceRunningOrWaiting = true
+            lastStopError = null
             val intent = Intent(context, EwwoVpnService::class.java).apply { action = ACTION_WAIT_AND_START }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

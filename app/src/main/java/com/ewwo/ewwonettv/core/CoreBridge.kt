@@ -119,7 +119,13 @@ object CoreBridge {
 
     fun getProxyAddr(): String = if (!initialized) "" else runCatching { Mobilecore.proxyAddr().orEmpty() }.getOrDefault("")
 
-    fun triggerScan(): String = Mobilecore.triggerScan()
+    fun triggerScan(context: Context? = null): String {
+        if (!initialized && context != null) ensureInitialized(context)
+        return Mobilecore.triggerScan()
+    }
 
-    fun toggleSetting(feature: String): String = Mobilecore.toggleSetting(feature)
+    fun toggleSetting(feature: String, context: Context? = null): String {
+        if (!initialized && context != null) ensureInitialized(context)
+        return Mobilecore.toggleSetting(feature)
+    }
 }

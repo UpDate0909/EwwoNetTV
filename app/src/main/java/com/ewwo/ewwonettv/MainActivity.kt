@@ -42,7 +42,9 @@ class MainActivity : AppCompatActivity() {
     private var dismissedUpdateVersion = ""
     private var pendingInstallAfterPermission = false
     private var isPreparing = false
+    private var preparingStartedAtMs = 0L
     private var serviceStartSent = false
+    private var serviceStartSentAtMs = 0L
     private var lastVpnOn = false
 
     private val vpnPrepareLauncher = registerForActivityResult(
@@ -51,8 +53,7 @@ class MainActivity : AppCompatActivity() {
         if (result.resultCode == RESULT_OK) {
             startVpnServiceNow()
         } else {
-            isPreparing = false
-            serviceStartSent = false
+            resetPreparingState()
             renderPowerButton(false)
             toast("Разрешение на подключение не выдано")
         }
@@ -74,10 +75,12 @@ class MainActivity : AppCompatActivity() {
     private val vpnStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val err = intent?.getStringExtra(EwwoVpnService.EXTRA_ERROR)
-            if (!err.isNullOrBlank()) {
-                isPreparing = false
-                serviceStartSent = false
-                toast(err)
+            val stopped = intent?.getBooleanExtra(EwwoVpnService.EXTRA_STOPPED, false) == true
+            if (stopped || !err.isNullOrBlank()) {
+                resetPreparingState()
+                if (!err.isNullOrBlank()) {
+                    toast(err)
+                }
             }
             lifecycleScope.launch { refreshStatusSuspended() }
         }
@@ -136,21 +139,43 @@ class MainActivity : AppCompatActivity() {
         runCatching { unregisterReceiver(vpnStateReceiver) }
     }
 
+    private fun resetPreparingState() {
+        isPreparing = false
+        preparingStartedAtMs = 0L
+        serviceStartSent = false
+        serviceStartSentAtMs = 0L
+    }
+
     private fun setupActions() {
         binding.btnPower.setOnClickListener { onPowerClicked() }
         binding.btnRescan.setOnClickListener {
             lastAutoScanMs = System.currentTimeMillis()
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { CoreBridge.triggerScan() }
-                    .onSuccess { withContext(Dispatchers.Main) { toast("Обновление узлов запущено") } }
-                    .onFailure { withContext(Dispatchers.Main) { toast("Не удалось запустить поиск: ${it.message}") } }
+            lifecycleScope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) { CoreBridge.triggerScan(applicationContext) }
+                }.onSuccess { raw ->
+                    val msg = if (StatusFormatter.parseScanStarted(raw)) {
+                        "Обновление узлов запущено"
+                    } else {
+                        "Поиск узлов уже выполняется"
+                    }
+                    toast(msg)
+                    refreshStatusSuspended()
+                }.onFailure { err ->
+                    toast("Не удалось запустить поиск: ${err.message}")
+                }
             }
         }
         binding.btnToggleYtDesync.setOnClickListener {
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { CoreBridge.toggleSetting("youtube") }
-                    .onSuccess { refreshStatusSuspended() }
-                    .onFailure { withContext(Dispatchers.Main) { toast("Ошибка переключения: ${it.message}") } }
+            // Keep UI refresh strictly on Dispatchers.Main (never touch Views from Dispatchers.IO).
+            lifecycleScope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) { CoreBridge.toggleSetting("youtube", applicationContext) }
+                }.onSuccess {
+                    refreshStatusSuspended()
+                }.onFailure { err ->
+                    toast("Ошибка переключения: ${err.message}")
+                }
             }
         }
         binding.btnCheckUpdate.setOnClickListener {
@@ -168,14 +193,13 @@ class MainActivity : AppCompatActivity() {
             pendingUpdate?.version?.let { dismissedUpdateVersion = it }
             binding.cardTvUpdate.visibility = View.GONE
         }
-        binding.btnAbout.setOnClickListener { openUrl(getString(R.string.site_url)) }
+        binding.btnAbout.setOnClickListener { openAboutOrSite() }
     }
 
     private fun onPowerClicked() {
         val shouldStop = CoreBridge.isVpnRunning() || lastVpnOn || lastStatusState?.tunRunning == true
         if (shouldStop) {
-            isPreparing = false
-            serviceStartSent = false
+            resetPreparingState()
             lastVpnOn = false
             getSharedPreferences(PackageBootReceiver.PREFS_NAME, MODE_PRIVATE)
                 .edit()
@@ -187,13 +211,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (isPreparing) {
-            isPreparing = false
-            serviceStartSent = false
+            resetPreparingState()
             getSharedPreferences(PackageBootReceiver.PREFS_NAME, MODE_PRIVATE)
                 .edit()
                 .putBoolean(PackageBootReceiver.KEY_USER_MANUALLY_STOPPED, true)
                 .apply()
             EwwoVpnService.stop(this)
+            toast("Настройка отменена")
             renderPowerButton(false)
             return
         }
@@ -202,13 +226,23 @@ class MainActivity : AppCompatActivity() {
             .putBoolean(PackageBootReceiver.KEY_USER_MANUALLY_STOPPED, false)
             .apply()
         isPreparing = true
+        preparingStartedAtMs = System.currentTimeMillis()
         serviceStartSent = false
+        serviceStartSentAtMs = 0L
         renderPowerButton(false)
         if (StatusFormatter.canStartVpn(lastStatusState)) {
             requestVpnConsentAndStart()
         } else {
             lastAutoScanMs = System.currentTimeMillis()
-            lifecycleScope.launch(Dispatchers.IO) { runCatching { CoreBridge.triggerScan() } }
+            lifecycleScope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) { CoreBridge.triggerScan(applicationContext) }
+                }.onFailure { err ->
+                    resetPreparingState()
+                    renderPowerButton(false)
+                    toast("Ошибка инициализации: ${err.message}")
+                }
+            }
         }
     }
 
@@ -218,10 +252,10 @@ class MainActivity : AppCompatActivity() {
         if (prepareIntent != null) {
             try {
                 serviceStartSent = true
+                serviceStartSentAtMs = System.currentTimeMillis()
                 vpnPrepareLauncher.launch(prepareIntent)
             } catch (_: ActivityNotFoundException) {
-                isPreparing = false
-                serviceStartSent = false
+                resetPreparingState()
                 renderPowerButton(false)
                 toast("Прошивка ТВ не открыла системное окно VPN-разрешения")
             }
@@ -232,7 +266,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun startVpnServiceNow() {
         serviceStartSent = true
-        EwwoVpnService.start(this)
+        serviceStartSentAtMs = System.currentTimeMillis()
+        runCatching {
+            EwwoVpnService.start(this)
+        }.onFailure { err ->
+            resetPreparingState()
+            renderPowerButton(false)
+            AlertDialog.Builder(this)
+                .setTitle("Не удалось запустить службу")
+                .setMessage(err.message ?: "Прошивка ТВ отклонила запуск службы ускорения.")
+                .setPositiveButton("Закрыть", null)
+                .show()
+        }
     }
 
     private suspend fun refreshStatusSuspended() {
@@ -240,31 +285,64 @@ class MainActivity : AppCompatActivity() {
             CoreBridge.getStatusJson() to CoreBridge.isVpnRunning()
         }
         val st = if (statusJson.isNullOrBlank()) null else runCatching { StatusFormatter.parseStatus(statusJson) }.getOrNull()
-        lastStatusState = st
-
-        if (vpnOn) {
-            isPreparing = false
-            serviceStartSent = false
-            if (!lastVpnOn) {
-                lastUpdateCheckMs = 0L
-                checkForUpdate(silent = true)
-            }
-        }
-        lastVpnOn = vpnOn
-
         val now = System.currentTimeMillis()
-        // Keep searching silently in the background whenever pool is below internal minimum.
-        if (StatusFormatter.shouldAutoRescan(st, now, lastAutoScanMs)) {
-            lastAutoScanMs = now
-            withContext(Dispatchers.IO) { runCatching { CoreBridge.triggerScan() } }
-        }
 
-        if (isPreparing && !vpnOn && !serviceStartSent && StatusFormatter.canStartVpn(st)) {
-            requestVpnConsentAndStart()
-        }
+        withContext(Dispatchers.Main.immediate) {
+            lastStatusState = st
 
-        renderPowerButton(vpnOn)
-        if (st != null) renderStatus(st, vpnOn)
+            if (vpnOn) {
+                resetPreparingState()
+                if (!lastVpnOn) {
+                    lastUpdateCheckMs = 0L
+                    checkForUpdate(silent = true)
+                }
+            }
+            lastVpnOn = vpnOn
+
+            // Self-heal if EwwoVpnService finished/stopped while Activity was paused or missed broadcast.
+            if (isPreparing && !vpnOn && serviceStartSent && !EwwoVpnService.isServiceRunningOrWaiting && (now - serviceStartSentAtMs) > SERVICE_GRACE_MS) {
+                val err = EwwoVpnService.lastStopError
+                resetPreparingState()
+                if (!err.isNullOrBlank()) {
+                    toast(err)
+                }
+            }
+
+            // Hard prepare timeout so the orange button can never hang forever (e.g. 10+ minutes).
+            if (StatusFormatter.isPrepareTimedOut(isPreparing, vpnOn, preparingStartedAtMs, now)) {
+                resetPreparingState()
+                EwwoVpnService.stop(this@MainActivity)
+                renderPowerButton(false)
+                if (st != null) renderStatus(st, false)
+                showPrepareTimeoutDialog(st)
+                return@withContext
+            }
+
+            if (StatusFormatter.shouldAutoRescan(st, now, lastAutoScanMs)) {
+                lastAutoScanMs = now
+                withContext(Dispatchers.IO) { runCatching { CoreBridge.triggerScan(applicationContext) } }
+            }
+
+            if (isPreparing && !vpnOn && !serviceStartSent && StatusFormatter.canStartVpn(st)) {
+                requestVpnConsentAndStart()
+            }
+
+            renderPowerButton(vpnOn)
+            if (st != null) renderStatus(st, vpnOn)
+        }
+    }
+
+    private fun showPrepareTimeoutDialog(st: EwwoTvStatusState?) {
+        val reason = if (st == null || st.browserNodesCount == 0) {
+            "Рабочие маршруты не найдены. Если интернет на ТВ пропал после обновления старой версии, перезагрузите телевизор (или переподключите кабель Ethernet), затем нажмите «Запустить»."
+        } else {
+            "Не удалось набрать достаточное число стабильных маршрутов для безопасного запуска. Проверьте подключение ТВ и нажмите «Запустить» снова."
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Подключение не завершено")
+            .setMessage(reason)
+            .setPositiveButton("Закрыть", null)
+            .show()
     }
 
     private fun renderPowerButton(vpnOn: Boolean) {
@@ -297,12 +375,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnToggleYtDesync.text = if (st.youtubeDesync) "YouTube Desync: ВКЛ" else "YouTube Desync: ВЫКЛ"
         binding.tvActiveNode.text = StatusFormatter.formatActiveNodeTitle(st, vpnOn, isPreparing)
         binding.tvActiveMetrics.text = StatusFormatter.formatActiveMetrics(st)
-        binding.tvWarmupStatus.text = when {
-            vpnOn -> "Ускорение работает"
-            isPreparing -> "Идёт подготовка и проверка подключения..."
-            st.isScanning -> "Подготовка в фоновом режиме..."
-            else -> "Нажмите «Запустить», чтобы включить ускорение."
-        }
+        binding.tvWarmupStatus.text = StatusFormatter.formatWarmupMessage(st, vpnOn, isPreparing)
         binding.progressWarmup.progress = when {
             vpnOn -> 100
             isPreparing -> st.warmupProgress.coerceIn(15, 95)
@@ -354,23 +427,61 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun installPendingUpdate(upd: PendingTvUpdate) {
+        val needsPerm = TvUpdateController.needsUnknownSourcesPermission(this)
+        val vpnWasActive = CoreBridge.isVpnRunning() || lastVpnOn || EwwoVpnService.isServiceRunningOrWaiting || lastStatusState?.tunRunning == true
+        if (!needsPerm && vpnWasActive) {
+            // Cleanly close tun0 BEFORE Android PackageInstaller kills the app process during upgrade.
+            toast("Отключение ускорения перед установкой обновления...")
+            resetPreparingState()
+            lastVpnOn = false
+            renderPowerButton(false)
+            lifecycleScope.launch {
+                EwwoVpnService.stop(this@MainActivity)
+                withContext(Dispatchers.IO) {
+                    CoreBridge.stopVpnBlocking(5000L)
+                    Thread.sleep(450L)
+                }
+                launchVerifiedInstaller(upd)
+            }
+            return
+        }
+        launchVerifiedInstaller(upd)
+    }
+
+    private fun launchVerifiedInstaller(upd: PendingTvUpdate) {
         TvUpdateController.launchVerifiedApkInstall(
             activity = this,
             pending = upd,
             permissionLauncher = installPermissionLauncher,
             onPendingPermission = { pendingInstallAfterPermission = true },
-            onError = { msg -> toast(msg) }
+            onError = { msg ->
+                AlertDialog.Builder(this)
+                    .setTitle("Ошибка установки")
+                    .setMessage(msg)
+                    .setPositiveButton("Закрыть", null)
+                    .show()
+            }
         )
     }
 
-    private fun openUrl(url: String) {
+    private fun openAboutOrSite() {
+        val url = getString(R.string.site_url)
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)
         }.onFailure {
-            toast("Откройте сайт: $url")
+            AlertDialog.Builder(this)
+                .setTitle("О программе — EwwoNet TV v${BuildConfig.VERSION_NAME}")
+                .setMessage(
+                    "Разработчик / издатель: ${getString(R.string.publisher_name)}\n" +
+                        "Telegram: @UpDate0909 (${getString(R.string.telegram_url)})\n" +
+                        "Официальный сайт: $url\n" +
+                        "Поддержать проект: ${getString(R.string.donate_url)}"
+                )
+                .setPositiveButton("Закрыть", null)
+                .show()
         }
     }
 
@@ -381,5 +492,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000L
         private const val RETRY_AFTER_FAIL_MS = 2 * 60 * 1000L
+        private const val SERVICE_GRACE_MS = 5_000L
     }
 }
