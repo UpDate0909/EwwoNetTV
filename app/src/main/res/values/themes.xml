@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.EwwoNetTV" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/ewwo_primary</item>
+        <item name="colorOnPrimary">@color/ewwo_bg</item>
+        <item name="colorSecondary">@color/ewwo_accent</item>
+        <item name="android:colorBackground">@color/ewwo_bg</item>
+        <item name="colorSurface">@color/ewwo_surface</item>
+        <item name="colorOnSurface">@color/ewwo_text_primary</item>
+        <item name="android:windowFullscreen">false</item>
+        <item name="android:windowBackground">@color/ewwo_bg</item>
+    </style>
+</resources>

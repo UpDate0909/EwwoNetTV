@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">EwwoNet TV</string>
+    <string name="app_subtitle">Ускоритель интернета и защита для Android TV</string>
+    <string name="publisher_name">UpDate0909</string>
+    <string name="telegram_url">https://t.me/UpDate0909</string>
+    <string name="site_url">https://ewwonet.ewwo.workers.dev/</string>
+    <string name="donate_url">https://ewwonet.ewwo.workers.dev/donate/</string>
+    <string name="latest_api_url">https://ewwonet.ewwo.workers.dev/api/latest</string>
+
+    <string name="btn_connect">Включить защиту</string>
+    <string name="btn_disconnect">Отключить защиту</string>
+    <string name="btn_rescan">Обновить узлы</string>
+    <string name="btn_toggle_yt_desync">YouTube Desync</string>
+    <string name="btn_logs">Журнал работы</string>
+    <string name="btn_about">О программе</string>
+
+    <string name="vpn_channel_name">Защита EwwoNet TV</string>
+    <string name="vpn_channel_desc">Состояние локального VPN-туннеля на телевизоре</string>
+    <string name="tv_footer_hint">Пульт: ← ↑ → ↓ выбор • OK нажатие • Back — выход без отключения VPN</string>
+</resources>

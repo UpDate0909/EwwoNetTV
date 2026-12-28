@@ -1,0 +1,15 @@
+.gradle/
+.idea/
+build/
+app/build/
+app/libs/*.aar
+app/src/main/assets/data/*.json
+dist/
+local.properties
+*.iml
+*.apk
+*.jks
+*.keystore
+keystore.properties
+*.zip
+
