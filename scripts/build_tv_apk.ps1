@@ -15,11 +15,13 @@ try {
         $env:ANDROID_SDK_ROOT = "C:\android-sdk"
     }
     $ver = (Get-Content "$root\VERSION" -Raw).Trim()
+    $cachedGradle = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle\wrapper\dists') -Recurse -Filter 'gradle.bat' -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+    $gradleExe = if ($cachedGradle) { $cachedGradle.FullName } else { "$root\gradlew.bat" }
     $argsList = @("--no-daemon", "--offline", "-PndkVersion=$NdkVersion", "-PkeystoreProps=$KeystoreProps", "testDebugUnitTest", "assembleRelease", "-x", "lintVitalRelease", "-x", "lintVitalAnalyzeRelease")
     if ($InitScript -and (Test-Path $InitScript)) {
         $argsList = @("--no-daemon", "--offline", "--init-script", $InitScript, "-PndkVersion=$NdkVersion", "-PkeystoreProps=$KeystoreProps", "testDebugUnitTest", "assembleRelease", "-x", "lintVitalRelease", "-x", "lintVitalAnalyzeRelease")
     }
-    & "$root\gradlew.bat" @argsList
+    & $gradleExe @argsList
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     New-Item -ItemType Directory -Force -Path "$root\dist" | Out-Null
     $out = "$root\dist\EwwoNetTV_v$ver.apk"

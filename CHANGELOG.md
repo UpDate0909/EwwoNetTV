@@ -1,5 +1,12 @@
 # Changelog — EwwoNet TV
 
+## [2.10.270] - 2026-12-28
+- **Исправлена кнопка `YouTube Desync` (`versionCode 210270`):** в `MainActivity.kt` исправлено имя сервиса `"youtube_desync"` → `"youtube"` (устранена ошибка `400 unknown service "youtube_desync"` с экрана ТВ). Добавлена проверка в `TvManifestAndLayoutTest`.
+- **Автоисправление YouTube без `WinDivert` (пересобран `ewwocore.aar`):**
+  - В Go-ядро добавлена фоновая проверка `TriggerAndroidYouTubeProbe` (`GET https://www.youtube.com/generate_204` через прямой сокетный desync). При сбое ядро автоматически переводит **все** YouTube-хосты (`youtube.com`, `youtubei.googleapis.com`, `googlevideo.com`, `ytimg.com`, `ggpht.com`) на проверенный зарубежный прокси-туннель на `30 минут` (без 6-секундных зависаний и ежеминутного отката), проверяя реальный ответ YouTube через выбранный узел.
+  - Переключение на 30 минут также активируется после первого реального сбоя desync на любом YouTube-хосте; ручное «Обновить узлы» сбрасывает кэш и перепроверяет сеть заново.
+- `scripts/build_tv_apk.ps1`: автоматический выбор кэшированного Gradle `8.12`.
+
 ## [2.10.269] - 2026-12-28
 - **Сохранение найденных рабочих узлов при обновлении (`versionCode 210269`):** в `AssetBootstrap.kt` убрана перезапись `verified_overseas_pool.json`, `working_sources.json`, `working_dns_pool.json`, `working_desync_strategies.json` и `knowledge_base.json` при смене версии приложения — файлы засеваются из APK только если отсутствуют или повреждены (`< 3` байт). При запуске Go-ядро (`preloadVerifiedPool` + Stage 1A) сначала перепроверяет сохранённые узлы и только потом ищет новые.
 - **Кнопка «О программе» → прямой переход на сайт:** по нажатию на «О программе» сразу открывается `https://ewwonet.ewwo.workers.dev/` в новом окне (`FLAG_ACTIVITY_NEW_TASK`), с безопасным `Toast` при отсутствии браузера на ТВ.

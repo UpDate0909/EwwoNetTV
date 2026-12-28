@@ -146,7 +146,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnToggleYtDesync.setOnClickListener {
             lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { CoreBridge.toggleSetting("youtube_desync") }
+                runCatching { CoreBridge.toggleSetting("youtube") }
                     .onSuccess { refreshStatusSuspended() }
                     .onFailure { withContext(Dispatchers.Main) { toast("Ошибка переключения: ${it.message}") } }
             }

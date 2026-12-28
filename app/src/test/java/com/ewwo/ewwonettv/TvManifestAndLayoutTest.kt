@@ -35,6 +35,9 @@ class TvManifestAndLayoutTest {
         assertTrue(layout.contains("btnAbout"))
         assertTrue(layout.contains("cardTvUpdate"))
         assertTrue(layout.contains("nextFocusDown=\"@id/btnRescan\""))
-        assertEquals("2.10.269", File("../VERSION").readText().trim())
+        assertEquals("2.10.270", File("../VERSION").readText().trim())
+        val mainActivity = File("src/main/java/com/ewwo/ewwonettv/MainActivity.kt").readText()
+        assertTrue(mainActivity.contains("CoreBridge.toggleSetting(\"youtube\")"))
+        assertFalse(mainActivity.contains("toggleSetting(\"youtube_desync\")"))
     }
 }
