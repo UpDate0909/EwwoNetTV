@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -16,6 +17,7 @@ import com.ewwo.ewwonettv.R
 import com.ewwo.ewwonettv.core.CoreBridge
 import com.ewwo.ewwonettv.ui.StatusFormatter
 import mobilecore.SocketProtector
+import java.net.Inet6Address
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -55,13 +57,14 @@ class EwwoVpnService : VpnService() {
                 cancelRequested = false
                 promoteForeground("Идёт настройка EwwoNet TV...")
                 worker.execute { waitForNodesAndStart() }
-                START_STICKY
+                // Do not use START_STICKY: prevents TV firmware from respawning a zombie VPN after manual stop.
+                START_NOT_STICKY
             }
             ACTION_START, null -> {
                 cancelRequested = false
                 promoteForeground("Идёт настройка EwwoNet TV...")
                 worker.execute { waitForNodesAndStart() }
-                START_STICKY
+                START_NOT_STICKY
             }
             else -> START_NOT_STICKY
         }
@@ -159,10 +162,13 @@ class EwwoVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .addDnsServer("198.18.0.1")
 
-        // Guard IPv6 trap on older TV kernels that reject IPv6 addresses/routes on TUN.
-        runCatching {
-            builder.addAddress("fdfe:ed10:9090::2", 64)
-            builder.addRoute("::", 0)
+        // Only attach an IPv6 catch-all route when the active TV link actually has global IPv6.
+        // On IPv4-only Ethernet (e.g. Sber Salut TV), removing a synthetic ::/0 TUN route can stall link recovery.
+        if (shouldEnableIpv6Trap(hasActiveGlobalIpv6())) {
+            runCatching {
+                builder.addAddress("fdfe:ed10:9090::2", 64)
+                builder.addRoute("::", 0)
+            }
         }
         runCatching { builder.addDisallowedApplication(packageName) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -247,10 +253,20 @@ class EwwoVpnService : VpnService() {
         if (raw.isNullOrBlank()) null else StatusFormatter.parseStatus(raw)
     }.getOrNull()
 
+    private fun hasActiveGlobalIpv6(): Boolean = runCatching {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val activeNet = cm.activeNetwork ?: return false
+        val linkProps = cm.getLinkProperties(activeNet) ?: return false
+        linkProps.linkAddresses.any { la ->
+            val addr = la.address
+            addr is Inet6Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress && !addr.isSiteLocalAddress
+        }
+    }.getOrDefault(false)
+
     private fun stopVpnAndSelfInternal() {
         stopWatchdog()
         releaseWarmupWakeLock()
-        runCatching { CoreBridge.stopVpn() }
+        runCatching { CoreBridge.stopVpnBlocking(STOP_TIMEOUT_MS) }
         broadcastState(null)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -260,15 +276,17 @@ class EwwoVpnService : VpnService() {
         super.onRevoke()
         cancelRequested = true
         stopWatchdog()
-        worker.execute { stopVpnAndSelfInternal() }
+        runCatching { CoreBridge.stopVpnBlocking(STOP_TIMEOUT_MS) }
+        runCatching { worker.execute { stopVpnAndSelfInternal() } }
     }
 
     override fun onDestroy() {
         cancelRequested = true
         stopWatchdog()
         releaseWarmupWakeLock()
+        // Synchronously close tun0 before the OS terminates the process so Ethernet recovers immediately.
         runCatching {
-            if (CoreBridge.isVpnRunning()) CoreBridge.stopVpnAsync()
+            if (CoreBridge.isVpnRunning()) CoreBridge.stopVpnBlocking(STOP_TIMEOUT_MS)
         }
         scheduler.shutdownNow()
         worker.shutdown()
@@ -307,11 +325,14 @@ class EwwoVpnService : VpnService() {
         const val DEFAULT_MTU = 1400
         private const val WATCHDOG_INTERVAL_SEC = 15L
         private const val WAIT_FOR_NODES_TIMEOUT_MS = 3 * 60 * 1000L
+        private const val STOP_TIMEOUT_MS = 2500L
         const val ACTION_START = "com.ewwo.ewwonettv.action.START_VPN"
         const val ACTION_WAIT_AND_START = "com.ewwo.ewwonettv.action.WAIT_AND_START_VPN"
         const val ACTION_STOP = "com.ewwo.ewwonettv.action.STOP_VPN"
         const val ACTION_VPN_STATE = "com.ewwo.ewwonettv.action.VPN_STATE"
         const val EXTRA_ERROR = "extra_error"
+
+        fun shouldEnableIpv6Trap(hasGlobalIpv6: Boolean): Boolean = hasGlobalIpv6
 
         fun start(context: Context) {
             val intent = Intent(context, EwwoVpnService::class.java).apply { action = ACTION_WAIT_AND_START }

@@ -4,6 +4,7 @@ import android.content.Context
 import mobilecore.Mobilecore
 import mobilecore.SocketProtector
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 object CoreBridge {
     private val lifecycleExec = Executors.newSingleThreadExecutor()
@@ -54,6 +55,20 @@ object CoreBridge {
         lifecycleExec.submit<Unit> {
             if (initialized) Mobilecore.stopVPN()
         }.get()
+    }
+
+    /**
+     * Synchronously stops the VPN TUN FD with a hard timeout so VpnService.onDestroy / ACTION_STOP
+     * closes tun0 before the OS tears down the process on Ethernet/TV firmware.
+     */
+    fun stopVpnBlocking(timeoutMs: Long = 2500L): Boolean {
+        if (!initialized) return true
+        return runCatching {
+            lifecycleExec.submit<Unit> {
+                if (initialized) Mobilecore.stopVPN()
+            }.get(timeoutMs.coerceAtLeast(500L), TimeUnit.MILLISECONDS)
+            true
+        }.getOrDefault(false)
     }
 
     fun stopVpnAsync(onDone: (() -> Unit)? = null) {
