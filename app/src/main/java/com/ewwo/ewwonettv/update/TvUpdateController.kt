@@ -198,7 +198,11 @@ object TvUpdateController {
         if (!updatesDir.exists()) updatesDir.mkdirs()
         loadPendingUpdate(updatesDir, BuildConfig.VERSION_NAME)?.let { return it }
 
-        val json = httpGetText(LATEST_API_URL)
+        val json = try {
+            httpGetTextWithRetry(LATEST_API_URL)
+        } catch (err: Throwable) {
+            throw IllegalStateException("[API] ${err.javaClass.simpleName}: ${err.message ?: "нет ответа"}")
+        }
         val rel = parseLatestTvRelease(json) ?: return null
         if (compareVersions(rel.version, BuildConfig.VERSION_NAME) <= 0) return null
 
@@ -210,10 +214,15 @@ object TvUpdateController {
         }
 
         val tmp = File(updatesDir, "${rel.fileName}.tmp")
-        downloadAllowlisted(rel.url, tmp)
+        try {
+            downloadAllowlisted(rel.url, tmp)
+        } catch (err: Throwable) {
+            runCatching { tmp.delete() }
+            throw IllegalStateException("[DL] ${err.javaClass.simpleName}: ${err.message ?: "ошибка загрузки"}")
+        }
         if (!verifyApkFile(tmp, rel.sizeBytes, rel.sha256)) {
             runCatching { tmp.delete() }
-            throw IllegalStateException("Проверка SHA-256 или размера обновления v${rel.version} не пройдена")
+            throw IllegalStateException("[SHA] Проверка SHA-256 или размера обновления v${rel.version} не пройдена")
         }
         if (dest.exists()) dest.delete()
         if (!tmp.renameTo(dest)) {
@@ -225,12 +234,26 @@ object TvUpdateController {
         return pending
     }
 
+    private fun httpGetTextWithRetry(urlStr: String): String {
+        var lastErr: Throwable? = null
+        for (attempt in 0..1) {
+            try {
+                return httpGetText(urlStr)
+            } catch (err: Throwable) {
+                lastErr = err
+                if (attempt == 0) runCatching { Thread.sleep(800L) }
+            }
+        }
+        throw lastErr ?: IllegalStateException("пустая ошибка")
+    }
+
     private fun httpGetText(urlStr: String): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10_000
-            readTimeout = 15_000
+            connectTimeout = 20_000
+            readTimeout = 25_000
             instanceFollowRedirects = false
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "EwwoNetTV/${BuildConfig.VERSION_NAME}")
         }
         try {
             val code = conn.responseCode
@@ -249,9 +272,10 @@ object TvUpdateController {
                 throw SecurityException("Заблокирован недоверенный URL обновления: $cur")
             }
             val conn = (u.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 60_000
+                connectTimeout = 20_000
+                readTimeout = 90_000
                 instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "EwwoNetTV/${BuildConfig.VERSION_NAME}")
             }
             try {
                 val code = conn.responseCode
@@ -297,12 +321,24 @@ object TvUpdateController {
                 .setTitle("Разрешение на установку обновлений")
                 .setMessage("Разрешите EwwoNet TV устанавливать проверенные обновления из этого источника в настройках ТВ.")
                 .setPositiveButton("Открыть настройки") { _, _ ->
-                    runCatching {
-                        permissionLauncher.launch(
-                            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
-                        )
-                    }.onFailure { err ->
-                        onError("Прошивка ТВ не открыла настройки установки: ${err.message}")
+                    val pkgUri = Uri.parse("package:${activity.packageName}")
+                    val fallbacks = listOf(
+                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkgUri),
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri),
+                        Intent(Settings.ACTION_SECURITY_SETTINGS)
+                    )
+                    var opened = false
+                    var lastErr: Throwable? = null
+                    for (it in fallbacks) {
+                        val res = runCatching { permissionLauncher.launch(it) }
+                        if (res.isSuccess) {
+                            opened = true
+                            break
+                        }
+                        lastErr = res.exceptionOrNull()
+                    }
+                    if (!opened) {
+                        onError("[INSTALL_PERM] Прошивка ТВ не открыла настройки установки: ${lastErr?.javaClass?.simpleName}: ${lastErr?.message}")
                     }
                 }
                 .setNegativeButton("Позже", null)

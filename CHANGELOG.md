@@ -1,5 +1,11 @@
 # Changelog — EwwoNet TV
 
+## [2.10.271] - 2026-12-28
+- **Экстренная стабилизация для Салют ТВ (Сбер `1.103.91-b32274`) и Android (`versionCode 210271`):**
+  - Убраны фоновая проба `TriggerAndroidYouTubeProbe` при старте VPN и вызовы `RecordDialFailure` / `RotateNode` против глобального пула прокси, которые в `v2.10.270` вызывали постоянную ротацию узлов и обрывы интернета у всех приложений ТВ.
+  - Сохранены: исправленная кнопка `YouTube Desync` (`"youtube"` без ошибки `400`), пассивный неразрушающий 30-минутный откат `androidYouTubeOverseasUntil` (включается строго при реальном сбое YouTube desync без трогания пула прокси), сохранение узлов при обновлении и кнопка «О программе» → сайт.
+- **Улучшена устойчивость OTA-обновления на прошивках ТВ (`TvUpdateController.kt`):** добавлены `User-Agent: EwwoNetTV/<ver>`, повтор запроса и увеличенные таймауты, точные префиксы этапов ошибок (`[API]` / `[DL]` / `[SHA]` / `[INSTALL_PERM]`) и fallback-переходы к настройкам приложения/безопасности, если на Салют ТВ отсутствует экран `ACTION_MANAGE_UNKNOWN_APP_SOURCES`.
+
 ## [2.10.270] - 2026-12-28
 - **Исправлена кнопка `YouTube Desync` (`versionCode 210270`):** в `MainActivity.kt` исправлено имя сервиса `"youtube_desync"` → `"youtube"` (устранена ошибка `400 unknown service "youtube_desync"` с экрана ТВ). Добавлена проверка в `TvManifestAndLayoutTest`.
 - **Автоисправление YouTube без `WinDivert` (пересобран `ewwocore.aar`):**
