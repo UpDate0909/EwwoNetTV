@@ -19,6 +19,7 @@ class PackageBootReceiver : BroadcastReceiver() {
         }
         val needsConsent = runCatching { VpnService.prepare(ctx) != null }.getOrDefault(true)
         if (needsConsent) return
+        // Always starts via ACTION_WAIT_AND_START so boot never traps TV traffic before >= 3 working nodes exist.
         runCatching {
             EwwoVpnService.start(ctx.applicationContext)
         }.onFailure { err ->

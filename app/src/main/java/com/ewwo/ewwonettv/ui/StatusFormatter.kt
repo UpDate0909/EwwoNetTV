@@ -37,6 +37,41 @@ data class EwwoTvStatusState(
 enum class PillTone { NEUTRAL, HEALTHY, TRANSIENT, DEGRADED }
 
 object StatusFormatter {
+    const val MIN_VERIFIED_NODES_FOR_VPN = 3
+    const val AUTO_RESCAN_COOLDOWN_MS = 25_000L
+    const val DEAD_TUNNEL_ZERO_TICKS_LIMIT = 2
+
+    fun canStartVpn(st: EwwoTvStatusState?): Boolean {
+        if (st == null) return false
+        return st.browserNodesCount >= MIN_VERIFIED_NODES_FOR_VPN && st.readyBrowser
+    }
+
+    fun shouldAutoRescan(
+        st: EwwoTvStatusState?,
+        nowMs: Long,
+        lastScanTriggerMs: Long,
+        cooldownMs: Long = AUTO_RESCAN_COOLDOWN_MS
+    ): Boolean {
+        if (st != null && st.isScanning) return false
+        if (st != null && st.browserNodesCount >= MIN_VERIFIED_NODES_FOR_VPN && st.readyBrowser) return false
+        return (nowMs - lastScanTriggerMs) >= cooldownMs
+    }
+
+    fun shouldReleaseDeadTunnel(
+        vpnOn: Boolean,
+        st: EwwoTvStatusState?,
+        consecutiveZeroTicks: Int
+    ): Boolean {
+        if (!vpnOn || st == null) return false
+        if (st.isScanning) return false
+        return st.browserNodesCount == 0 && consecutiveZeroTicks >= DEAD_TUNNEL_ZERO_TICKS_LIMIT
+    }
+
+    fun formatWaitNodesText(st: EwwoTvStatusState?): String {
+        val have = (st?.browserNodesCount ?: 0).coerceAtLeast(0)
+        return "Поиск рабочих узлов: $have/$MIN_VERIFIED_NODES_FOR_VPN"
+    }
+
     fun parseStatus(rawJson: String): EwwoTvStatusState {
         val obj = JSONObject(rawJson)
         return EwwoTvStatusState(
@@ -117,8 +152,10 @@ object StatusFormatter {
 
     fun classifyReadinessTone(st: EwwoTvStatusState, ready: Boolean, vpnActive: Boolean): PillTone {
         if (!vpnActive) return PillTone.NEUTRAL
-        if (ready) return PillTone.HEALTHY
-        if (st.isScanning || !st.warmupDone) return PillTone.TRANSIENT
+        if (ready && st.browserNodesCount >= MIN_VERIFIED_NODES_FOR_VPN) return PillTone.HEALTHY
+        if (st.isScanning || !st.warmupDone || st.browserNodesCount in 1 until MIN_VERIFIED_NODES_FOR_VPN) {
+            return PillTone.TRANSIENT
+        }
         val lower = st.readinessReason.lowercase(Locale.ROOT)
         if (lower.contains("прогрев") || lower.contains("поиск") || lower.contains("ожидан")) {
             return PillTone.TRANSIENT

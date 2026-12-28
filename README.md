@@ -1,4 +1,4 @@
-# EwwoNet TV для Android TV (`v2.10.266`)
+# EwwoNet TV для Android TV (`v2.10.267`)
 
 Клиент **EwwoNet TV** (`com.ewwo.ewwonettv`) для телевизоров и приставок Android TV / Google TV / Fire TV на базе универсального Go-ядра [`EwwoNet v2.10.266`](../EwwoNet) (`ewwocore.aar`, ABI `arm64-v8a`, `armeabi-v7a`, `x86_64`).
 
@@ -17,5 +17,5 @@
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_tv_apk.ps1
 adb connect <TV_IP>:5555
-adb install -r .\dist\EwwoNetTV_v2.10.266.apk
+adb install -r .\dist\EwwoNetTV_v2.10.267.apk
 ```

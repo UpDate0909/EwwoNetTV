@@ -14,11 +14,16 @@ import androidx.core.app.ServiceCompat
 import com.ewwo.ewwonettv.MainActivity
 import com.ewwo.ewwonettv.R
 import com.ewwo.ewwonettv.core.CoreBridge
+import com.ewwo.ewwonettv.ui.StatusFormatter
 import mobilecore.SocketProtector
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class EwwoVpnService : VpnService() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
 
     @Volatile
     private var transitionBusy = false
@@ -29,17 +34,33 @@ class EwwoVpnService : VpnService() {
     @Volatile
     private var scanWakeLock: PowerManager.WakeLock? = null
 
+    @Volatile
+    private var watchdogTask: ScheduledFuture<*>? = null
+
+    @Volatile
+    private var lastAutoScanMs = 0L
+
+    @Volatile
+    private var consecutiveZeroTicks = 0
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return when (intent?.action) {
             ACTION_STOP -> {
                 cancelRequested = true
+                stopWatchdog()
                 worker.execute { stopVpnAndSelfInternal() }
                 START_NOT_STICKY
             }
+            ACTION_WAIT_AND_START -> {
+                cancelRequested = false
+                promoteForeground("Поиск рабочих узлов (минимум 3)...")
+                worker.execute { waitForNodesAndStart() }
+                START_STICKY
+            }
             ACTION_START, null -> {
                 cancelRequested = false
-                promoteForeground("Подключение защиты EwwoNet TV...")
-                worker.execute { startVpnSession() }
+                promoteForeground("Проверка рабочих узлов (минимум 3)...")
+                worker.execute { waitForNodesAndStart() }
                 START_STICKY
             }
             else -> START_NOT_STICKY
@@ -72,76 +93,163 @@ class EwwoVpnService : VpnService() {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notif, fgsType)
     }
 
-    private fun startVpnSession() {
+    /**
+     * Hard safety gate: NEVER calls VpnService.Builder.establish() until >= 3 real
+     * E2E-verified working nodes exist, keeping the TV's native internet untouched
+     * while continuously scanning for fresh proxies.
+     */
+    private fun waitForNodesAndStart() {
         if (transitionBusy) return
-        if (cancelRequested) {
-            stopVpnAndSelfInternal()
-            return
-        }
         transitionBusy = true
         try {
             if (CoreBridge.isVpnRunning()) {
                 promoteForeground("Защита EwwoNet TV активна")
+                startWatchdog()
                 broadcastState(null)
                 return
             }
             CoreBridge.ensureInitialized(this)
-            if (cancelRequested) {
-                stopVpnAndSelfInternal()
-                return
+            val deadlineMs = System.currentTimeMillis() + WAIT_FOR_NODES_TIMEOUT_MS
+            while (!cancelRequested && System.currentTimeMillis() < deadlineMs) {
+                val st = readCurrentStatus()
+                if (StatusFormatter.canStartVpn(st)) {
+                    startVpnSessionLocked()
+                    return
+                }
+                val now = System.currentTimeMillis()
+                if (StatusFormatter.shouldAutoRescan(st, now, lastAutoScanMs)) {
+                    lastAutoScanMs = now
+                    runCatching { CoreBridge.triggerScan() }
+                }
+                val have = (st?.browserNodesCount ?: 0).coerceAtLeast(0)
+                promoteForeground("Поиск рабочих узлов: $have/${StatusFormatter.MIN_VERIFIED_NODES_FOR_VPN} (интернет ТВ свободен)")
+                try {
+                    Thread.sleep(2000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
             }
-            val builder = Builder()
-                .setSession("EwwoNetTV")
-                .setMtu(DEFAULT_MTU)
-                .addAddress("198.18.0.2", 24)
-                .addRoute("0.0.0.0", 0)
-                .addDnsServer("198.18.0.1")
-                .addAddress("fdfe:ed10:9090::2", 64)
-                .addRoute("::", 0)
-
-            runCatching { builder.addDisallowedApplication(packageName) }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                builder.setMetered(false)
+            if (!cancelRequested) {
+                broadcastState("Не найдено 3 рабочих узла — туннель не включён, интернет ТВ не затронут")
             }
-
-            val pfd = builder.establish()
-            if (pfd == null) {
-                broadcastState("Не выдано разрешение VPN или туннель занят")
-                stopVpnAndSelfInternal()
-                return
-            }
-            if (cancelRequested) {
-                runCatching { pfd.close() }
-                stopVpnAndSelfInternal()
-                return
-            }
-            val detachedFd = pfd.detachFd()
-            val protector = SocketProtector { fd -> protect(fd) }
-            acquireBoundedWarmupWakeLock()
-            try {
-                CoreBridge.startVpnWithFd(this, detachedFd, DEFAULT_MTU, protector)
-            } catch (t: Throwable) {
-                releaseWarmupWakeLock()
-                runCatching { ParcelFileDescriptor.adoptFd(detachedFd).close() }
-                broadcastState("Ошибка запуска ядра VPN: ${t.message ?: "неизвестно"}")
-                stopVpnAndSelfInternal()
-                return
-            }
-            if (cancelRequested) {
-                stopVpnAndSelfInternal()
-                return
-            }
-            promoteForeground("Защита EwwoNet TV активна")
-            broadcastState(null)
+            stopVpnAndSelfInternal()
         } catch (t: Throwable) {
-            broadcastState("Сбой VPN: ${t.message ?: "неизвестно"}")
+            broadcastState("Сбой подготовки VPN: ${t.message ?: "неизвестно"}")
             stopVpnAndSelfInternal()
         } finally {
             transitionBusy = false
         }
     }
 
+    private fun startVpnSessionLocked() {
+        if (cancelRequested) {
+            stopVpnAndSelfInternal()
+            return
+        }
+        val checkSt = readCurrentStatus()
+        if (!StatusFormatter.canStartVpn(checkSt)) {
+            broadcastState("Нужно минимум ${StatusFormatter.MIN_VERIFIED_NODES_FOR_VPN} проверенных узла перед включением")
+            stopVpnAndSelfInternal()
+            return
+        }
+
+        val builder = Builder()
+            .setSession("EwwoNetTV")
+            .setMtu(DEFAULT_MTU)
+            .addAddress("198.18.0.2", 24)
+            .addRoute("0.0.0.0", 0)
+            .addDnsServer("198.18.0.1")
+
+        // Guard IPv6 trap on older TV kernels that reject IPv6 addresses/routes on TUN.
+        runCatching {
+            builder.addAddress("fdfe:ed10:9090::2", 64)
+            builder.addRoute("::", 0)
+        }
+        runCatching { builder.addDisallowedApplication(packageName) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+
+        val pfd = builder.establish()
+        if (pfd == null) {
+            broadcastState("Не выдано разрешение VPN или туннель занят")
+            stopVpnAndSelfInternal()
+            return
+        }
+        if (cancelRequested) {
+            runCatching { pfd.close() }
+            stopVpnAndSelfInternal()
+            return
+        }
+        val detachedFd = pfd.detachFd()
+        val protectFails = AtomicInteger(0)
+        val protector = SocketProtector { fd ->
+            val ok = protect(fd)
+            if (!ok) {
+                val fails = protectFails.incrementAndGet()
+                if (fails == 1 || fails % 25 == 0) {
+                    broadcastState("Прошивка ТВ отклонила protect(fd) ($fails)")
+                }
+            }
+            ok
+        }
+        acquireBoundedWarmupWakeLock()
+        try {
+            CoreBridge.startVpnWithFd(this, detachedFd, DEFAULT_MTU, protector)
+        } catch (t: Throwable) {
+            releaseWarmupWakeLock()
+            runCatching { ParcelFileDescriptor.adoptFd(detachedFd).close() }
+            broadcastState("Ошибка запуска ядра VPN: ${t.message ?: "неизвестно"}")
+            stopVpnAndSelfInternal()
+            return
+        }
+        if (cancelRequested) {
+            stopVpnAndSelfInternal()
+            return
+        }
+        consecutiveZeroTicks = 0
+        promoteForeground("Защита EwwoNet TV активна (${checkSt?.browserNodesCount ?: 3} узлов)")
+        startWatchdog()
+        broadcastState(null)
+    }
+
+    private fun startWatchdog() {
+        stopWatchdog()
+        watchdogTask = scheduler.scheduleAtFixedRate({
+            if (cancelRequested) return@scheduleAtFixedRate
+            val vpnOn = CoreBridge.isVpnRunning()
+            if (!vpnOn) return@scheduleAtFixedRate
+            val st = readCurrentStatus()
+            val now = System.currentTimeMillis()
+            if (StatusFormatter.shouldAutoRescan(st, now, lastAutoScanMs)) {
+                lastAutoScanMs = now
+                runCatching { CoreBridge.triggerScan() }
+            }
+            if (st != null && !st.isScanning && st.browserNodesCount == 0) {
+                consecutiveZeroTicks++
+            } else {
+                consecutiveZeroTicks = 0
+            }
+            if (StatusFormatter.shouldReleaseDeadTunnel(vpnOn, st, consecutiveZeroTicks)) {
+                broadcastState("Рабочие узлы пропали — туннель отключён для сохранения интернета ТВ")
+                stopWatchdog()
+                worker.execute { stopVpnAndSelfInternal() }
+            }
+        }, WATCHDOG_INTERVAL_SEC, WATCHDOG_INTERVAL_SEC, TimeUnit.SECONDS)
+    }
+
+    private fun stopWatchdog() {
+        runCatching { watchdogTask?.cancel(false) }
+        watchdogTask = null
+    }
+
+    private fun readCurrentStatus() = runCatching {
+        val raw = CoreBridge.getStatusJson()
+        if (raw.isNullOrBlank()) null else StatusFormatter.parseStatus(raw)
+    }.getOrNull()
+
     private fun stopVpnAndSelfInternal() {
+        stopWatchdog()
         releaseWarmupWakeLock()
         runCatching { CoreBridge.stopVpn() }
         broadcastState(null)
@@ -152,15 +260,18 @@ class EwwoVpnService : VpnService() {
     override fun onRevoke() {
         super.onRevoke()
         cancelRequested = true
+        stopWatchdog()
         worker.execute { stopVpnAndSelfInternal() }
     }
 
     override fun onDestroy() {
         cancelRequested = true
+        stopWatchdog()
         releaseWarmupWakeLock()
         runCatching {
             if (CoreBridge.isVpnRunning()) CoreBridge.stopVpnAsync()
         }
+        scheduler.shutdownNow()
         worker.shutdown()
         broadcastState(null)
         super.onDestroy()
@@ -178,9 +289,7 @@ class EwwoVpnService : VpnService() {
     }
 
     private fun releaseWarmupWakeLock() {
-        runCatching {
-            scanWakeLock?.let { if (it.isHeld) it.release() }
-        }
+        runCatching { scanWakeLock?.let { if (it.isHeld) it.release() } }
         scanWakeLock = null
     }
 
@@ -197,13 +306,16 @@ class EwwoVpnService : VpnService() {
         const val CHANNEL_ID = "ewwonet_tv_vpn"
         const val NOTIFICATION_ID = 2001
         const val DEFAULT_MTU = 1400
+        private const val WATCHDOG_INTERVAL_SEC = 15L
+        private const val WAIT_FOR_NODES_TIMEOUT_MS = 3 * 60 * 1000L
         const val ACTION_START = "com.ewwo.ewwonettv.action.START_VPN"
+        const val ACTION_WAIT_AND_START = "com.ewwo.ewwonettv.action.WAIT_AND_START_VPN"
         const val ACTION_STOP = "com.ewwo.ewwonettv.action.STOP_VPN"
         const val ACTION_VPN_STATE = "com.ewwo.ewwonettv.action.VPN_STATE"
         const val EXTRA_ERROR = "extra_error"
 
         fun start(context: Context) {
-            val intent = Intent(context, EwwoVpnService::class.java).apply { action = ACTION_START }
+            val intent = Intent(context, EwwoVpnService::class.java).apply { action = ACTION_WAIT_AND_START }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
