@@ -10,6 +10,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.ewwo.ewwonettv.MainActivity
@@ -25,7 +26,15 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class EwwoVpnService : VpnService() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val stopWorker = Executors.newSingleThreadExecutor()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private val pfdLock = Any()
+
+    @Volatile
+    private var activePfd: ParcelFileDescriptor? = null
+
+    @Volatile
+    private var workerThread: Thread? = null
 
     @Volatile
     private var transitionBusy = false
@@ -50,7 +59,10 @@ class EwwoVpnService : VpnService() {
             ACTION_STOP -> {
                 cancelRequested = true
                 stopWatchdog()
-                worker.execute { stopVpnAndSelfInternal() }
+                closePendingPfd()
+                workerThread?.interrupt()
+                // Run stop on a dedicated executor so ACTION_STOP is never queued behind waitForNodesAndStart().
+                stopWorker.execute { stopVpnAndSelfInternal(onlyIfCanceled = true) }
                 START_NOT_STICKY
             }
             ACTION_WAIT_AND_START -> {
@@ -104,6 +116,7 @@ class EwwoVpnService : VpnService() {
     private fun waitForNodesAndStart() {
         if (transitionBusy) return
         transitionBusy = true
+        workerThread = Thread.currentThread()
         try {
             if (CoreBridge.isVpnRunning()) {
                 promoteForeground("Защита EwwoNet TV активна")
@@ -139,6 +152,7 @@ class EwwoVpnService : VpnService() {
             broadcastState("Сбой подготовки VPN: ${t.message ?: "неизвестно"}")
             stopVpnAndSelfInternal()
         } finally {
+            workerThread = null
             transitionBusy = false
         }
     }
@@ -184,12 +198,17 @@ class EwwoVpnService : VpnService() {
             stopVpnAndSelfInternal()
             return
         }
-        if (cancelRequested) {
-            runCatching { pfd.close() }
-            stopVpnAndSelfInternal()
-            return
+        val detachedFd = synchronized(pfdLock) {
+            if (cancelRequested) {
+                runCatching { pfd.close() }
+                stopWorker.execute { stopVpnAndSelfInternal(onlyIfCanceled = true) }
+                return
+            }
+            activePfd = pfd
+            val fd = pfd.detachFd()
+            activePfd = null
+            fd
         }
-        val detachedFd = pfd.detachFd()
         val protectFails = AtomicInteger(0)
         val protector = SocketProtector { fd ->
             val ok = protect(fd)
@@ -206,13 +225,16 @@ class EwwoVpnService : VpnService() {
             CoreBridge.startVpnWithFd(this, detachedFd, DEFAULT_MTU, protector)
         } catch (t: Throwable) {
             releaseWarmupWakeLock()
-            runCatching { ParcelFileDescriptor.adoptFd(detachedFd).close() }
-            broadcastState("Ошибка запуска ядра VPN: ${t.message ?: "неизвестно"}")
+            val cause = if (t is java.util.concurrent.ExecutionException && t.cause != null) t.cause!! else t
+            if (cause is CoreBridge.VpnStartPreHandoffException) {
+                runCatching { ParcelFileDescriptor.adoptFd(detachedFd).close() }
+            }
+            broadcastState("Ошибка запуска ядра VPN: ${cause.message ?: "неизвестно"}")
             stopVpnAndSelfInternal()
             return
         }
         if (cancelRequested) {
-            stopVpnAndSelfInternal()
+            stopVpnAndSelfInternal(onlyIfCanceled = true)
             return
         }
         consecutiveZeroTicks = 0
@@ -240,8 +262,10 @@ class EwwoVpnService : VpnService() {
             }
             if (StatusFormatter.shouldReleaseDeadTunnel(vpnOn, st, consecutiveZeroTicks)) {
                 broadcastState("Рабочие узлы пропали — туннель отключён для сохранения интернета ТВ")
+                cancelRequested = true
                 stopWatchdog()
-                worker.execute { stopVpnAndSelfInternal() }
+                closePendingPfd()
+                stopWorker.execute { stopVpnAndSelfInternal(onlyIfCanceled = true) }
             }
         }, WATCHDOG_INTERVAL_SEC, WATCHDOG_INTERVAL_SEC, TimeUnit.SECONDS)
     }
@@ -266,11 +290,26 @@ class EwwoVpnService : VpnService() {
         }
     }.getOrDefault(false)
 
-    private fun stopVpnAndSelfInternal() {
+    private fun closePendingPfd() {
+        synchronized(pfdLock) {
+            activePfd?.let { runCatching { it.close() } }
+            activePfd = null
+        }
+    }
+
+    private fun stopVpnAndSelfInternal(onlyIfCanceled: Boolean = false) {
         stopWatchdog()
         releaseWarmupWakeLock()
-        runCatching { CoreBridge.stopVpnBlocking(STOP_TIMEOUT_MS) }
-        broadcastState(null)
+        closePendingPfd()
+        val stopped = runCatching { CoreBridge.stopVpnBlocking(STOP_TIMEOUT_MS) }.getOrDefault(false)
+        if (!stopped) {
+            Log.e("EwwoNetTvVpn", "stopVpnBlocking failed or timed out after ${STOP_TIMEOUT_MS}ms")
+        }
+        if (onlyIfCanceled && !cancelRequested) {
+            broadcastState(null)
+            return
+        }
+        broadcastState(if (stopped) null else "Не удалось быстро закрыть туннель — повторите отключение")
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -279,20 +318,24 @@ class EwwoVpnService : VpnService() {
         super.onRevoke()
         cancelRequested = true
         stopWatchdog()
-        runCatching { CoreBridge.stopVpnBlocking(STOP_TIMEOUT_MS) }
-        runCatching { worker.execute { stopVpnAndSelfInternal() } }
+        closePendingPfd()
+        workerThread?.interrupt()
+        runCatching { CoreBridge.stopVpnBlocking(REVOKE_STOP_TIMEOUT_MS) }
+        runCatching { stopWorker.execute { stopVpnAndSelfInternal(onlyIfCanceled = true) } }
     }
 
     override fun onDestroy() {
         cancelRequested = true
         stopWatchdog()
         releaseWarmupWakeLock()
-        // Synchronously close tun0 before the OS terminates the process so Ethernet recovers immediately.
-        runCatching {
-            if (CoreBridge.isVpnRunning()) CoreBridge.stopVpnBlocking(STOP_TIMEOUT_MS)
-        }
+        closePendingPfd()
+        workerThread?.interrupt()
+        // Always invoke idempotent synchronous stopVPN unconditionally (never gate on isVpnRunning(),
+        // because Go flips vpnActive=false before tunMgr.Stop() finishes draining Netstack).
+        runCatching { CoreBridge.stopVpnBlocking(STOP_TIMEOUT_MS) }
         scheduler.shutdownNow()
-        worker.shutdown()
+        worker.shutdownNow()
+        stopWorker.shutdown()
         broadcastState(null)
         super.onDestroy()
     }
@@ -328,7 +371,8 @@ class EwwoVpnService : VpnService() {
         const val DEFAULT_MTU = 1400
         private const val WATCHDOG_INTERVAL_SEC = 15L
         private const val WAIT_FOR_NODES_TIMEOUT_MS = 3 * 60 * 1000L
-        private const val STOP_TIMEOUT_MS = 2500L
+        private const val STOP_TIMEOUT_MS = 5000L
+        private const val REVOKE_STOP_TIMEOUT_MS = 2000L
         val RUSSIAN_TV_DIRECT_PACKAGES = listOf(
             "ag.tv.a24h", // 24ТВ (24h.tv)
             "ru.ivi.client", // Иви

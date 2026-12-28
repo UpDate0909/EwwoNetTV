@@ -172,9 +172,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onPowerClicked() {
-        if (CoreBridge.isVpnRunning()) {
+        val shouldStop = CoreBridge.isVpnRunning() || lastVpnOn || lastStatusState?.tunRunning == true
+        if (shouldStop) {
             isPreparing = false
             serviceStartSent = false
+            lastVpnOn = false
             getSharedPreferences(PackageBootReceiver.PREFS_NAME, MODE_PRIVATE)
                 .edit()
                 .putBoolean(PackageBootReceiver.KEY_USER_MANUALLY_STOPPED, true)

@@ -1,16 +1,21 @@
 package com.ewwo.ewwonettv.core
 
 import android.content.Context
+import android.util.Log
 import mobilecore.Mobilecore
 import mobilecore.SocketProtector
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 object CoreBridge {
+    private const val TAG = "EwwoNetTvCore"
     private val lifecycleExec = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var initialized = false
+
+    class VpnStartPreHandoffException(cause: Throwable) : RuntimeException(cause.message, cause)
 
     fun ensureInitialized(context: Context) {
         if (initialized) return
@@ -43,42 +48,66 @@ object CoreBridge {
         val appCtx = context.applicationContext
         lifecycleExec.submit<Unit> {
             if (!initialized) {
-                AssetBootstrap.syncIfNeeded(appCtx)
-                Mobilecore.initCore(appCtx.filesDir.absolutePath)
-                initialized = true
+                try {
+                    AssetBootstrap.syncIfNeeded(appCtx)
+                    Mobilecore.initCore(appCtx.filesDir.absolutePath)
+                    initialized = true
+                } catch (t: Throwable) {
+                    throw VpnStartPreHandoffException(t)
+                }
             }
+            // From this call onward Go owns and closes tunFd on every success/error path.
             Mobilecore.startVPNWithFD(tunFd, mtu, protector)
         }.get()
     }
 
     fun stopVpn() {
-        lifecycleExec.submit<Unit> {
-            if (initialized) Mobilecore.stopVPN()
-        }.get()
+        stopVpnBlocking(5000L)
     }
 
     /**
-     * Synchronously stops the VPN TUN FD with a hard timeout so VpnService.onDestroy / ACTION_STOP
-     * closes tun0 before the OS tears down the process on Ethernet/TV firmware.
+     * Synchronously stops the VPN TUN FD on a dedicated daemon thread (never queued behind
+     * lifecycleExec or gated on initialized) so ACTION_STOP / onDestroy always close tun0 immediately.
      */
-    fun stopVpnBlocking(timeoutMs: Long = 2500L): Boolean {
-        if (!initialized) return true
-        return runCatching {
-            lifecycleExec.submit<Unit> {
-                if (initialized) Mobilecore.stopVPN()
-            }.get(timeoutMs.coerceAtLeast(500L), TimeUnit.MILLISECONDS)
-            true
+    fun stopVpnBlocking(timeoutMs: Long = 5000L): Boolean {
+        val latch = CountDownLatch(1)
+        var stopError: Throwable? = null
+        val stopThread = Thread({
+            try {
+                Mobilecore.stopVPN()
+            } catch (t: Throwable) {
+                stopError = t
+            } finally {
+                latch.countDown()
+            }
+        }, "ewwonet-stop-vpn").apply { isDaemon = true }
+        stopThread.start()
+
+        val finished = runCatching {
+            latch.await(timeoutMs.coerceAtLeast(500L), TimeUnit.MILLISECONDS)
         }.getOrDefault(false)
+        if (!finished) {
+            Log.e(TAG, "Mobilecore.stopVPN() timed out after ${timeoutMs}ms")
+            return false
+        }
+        val err = stopError
+        if (err != null) {
+            Log.e(TAG, "Mobilecore.stopVPN() failed", err)
+            return false
+        }
+        return true
     }
 
     fun stopVpnAsync(onDone: (() -> Unit)? = null) {
-        lifecycleExec.execute {
+        Thread({
             try {
-                if (initialized) Mobilecore.stopVPN()
-            } catch (_: Throwable) {
+                stopVpnBlocking(5000L)
             } finally {
                 onDone?.invoke()
             }
+        }, "ewwonet-stop-vpn-async").apply {
+            isDaemon = true
+            start()
         }
     }
 

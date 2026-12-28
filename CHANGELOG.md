@@ -1,5 +1,15 @@
 # Changelog — EwwoNet TV
 
+## [2.10.274] - 2026-12-28
+- **Устранено зависание `tun0` после нажатия «Отключить ускорение» (интернет на ТВ восстанавливается сразу без перезагрузки из розетки, `versionCode 210274`):**
+  - В Go-ядре (`ewwocore.aar`, `internal/tun/netstack.go`): `Netstack.Close()` теперь ограничен таймаутом `1500ms` (вместо бесконечного ожидания зависших DNS/TCP/UDP соединений до `6–75s`).
+  - В Go-ядре (`internal/tun/manager_other.go`): добавлен мгновенный `Manager.CloseFDNow()`, закрывающий `/dev/tun` под `m.mu` без ожидания `m.opMu` и дренирования `Netstack`, с `sync.Once` и явным логированием закрытия FD; ожидание `m.wg.Wait()` ограничено `1000ms`.
+  - В Go-ядре (`pkg/mobilecore/core.go`, `start_vpn_other.go`): добавлен счётчик поколений `stopGen` — `StopVPN()` закрывает `tunFD` до захвата `vpnMu`, а параллельный `StartVPNWithFD` не может заново открыть `tun0` после команды остановки и гарантированно закрывает `tunFD` при любой ошибке до `StartWithFD`.
+  - В `CoreBridge.kt`: `stopVpnBlocking(5000L)` (и `stopVpn`/`stopVpnAsync`) теперь вызывает `Mobilecore.stopVPN()` на отдельном daemon-потоке (`ewwonet-stop-vpn`), не вставая в очередь за `lifecycleExec` и не пропуская вызов при `!initialized`; добавлена проверка `VpnStartPreHandoffException` для исключения двойного закрытия FD.
+  - В `EwwoVpnService.kt`: `ACTION_STOP` перенесён на выделенный `stopWorker` (не ждёт завершения `waitForNodesAndStart()` на `worker`), прерывает `workerThread`, закрывает незакреплённый `activePfd`; `onDestroy()` всегда вызывает `stopVpnBlocking()` без проверки `isVpnRunning()` (которая успевала стать `false` до завершения `tunMgr.Stop()`).
+  - В `MainActivity.kt`: кнопка «Отключить ускорение» срабатывает по `isVpnRunning() || lastVpnOn || lastStatusState?.tunRunning == true`.
+  - Расширены unit-тесты `TvStopTeardownTest` и добавлены Go-тесты `netstack_close_test.go` / `manager_other_test.go`.
+
 ## [2.10.273] - 2026-12-28
 - **Прямой доступ (без прокси) для «24ТВ» и российских ТВ-приложений (`versionCode 210273`):**
   - В Go-ядро (`internal/dns/pac_rules.go`) добавлены домены `24h.tv` (включая все CDN `*.24h.tv`), `smotreshka.tv`, `peers.tv`, `limehd.tv`, `premier.one`, `more.tv` в `russianExactOrSuffix` (`laneDirect`).
