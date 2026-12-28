@@ -1,6 +1,6 @@
 package com.ewwo.ewwonettv
 
-import com.ewwo.ewwonettv.ui.PillTone
+import com.ewwo.ewwonettv.ui.PowerButtonMode
 import com.ewwo.ewwonettv.ui.StatusFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -12,7 +12,7 @@ class StatusFormatterTest {
     fun parseStatusAndFormatMetrics() {
         val json = """
             {
-              "version": "2.10.266",
+              "version": "2.10.268",
               "tun_running": true,
               "youtube_desync": true,
               "active_country_name": "Германия",
@@ -27,26 +27,20 @@ class StatusFormatterTest {
               "ready_ai": true,
               "warmup_done": true,
               "warmup_progress": 100,
-              "youtube_media_route": "desync",
-              "youtube_4k_capable": false,
               "bytes_up": "12 MB",
               "bytes_down": "480 MB"
             }
         """.trimIndent()
 
         val st = StatusFormatter.parseStatus(json)
-        assertEquals("2.10.266", st.version)
+        assertEquals("2.10.268", st.version)
         assertTrue(st.tunRunning)
-        assertEquals("DE Германия · VLESS", StatusFormatter.formatActiveNodeTitle(st))
+        assertEquals("DE Германия · VLESS", StatusFormatter.formatActiveNodeTitle(st, vpnOn = true, preparing = false))
+        assertEquals("Идёт настройка...", StatusFormatter.formatActiveNodeTitle(st, vpnOn = false, preparing = true))
+        assertEquals("Готов к запуску", StatusFormatter.formatActiveNodeTitle(st, vpnOn = false, preparing = false))
         assertEquals("Пинг: 62 мс · Скорость: 42.5 Мбит/с", StatusFormatter.formatActiveMetrics(st))
-        assertEquals("YouTube: Десинк", StatusFormatter.formatYouTubePill(st))
-        assertEquals(PillTone.HEALTHY, StatusFormatter.classifyReadinessTone(st, st.readyBrowser, true))
-        assertEquals(PillTone.NEUTRAL, StatusFormatter.classifyReadinessTone(st, st.readyBrowser, false))
-    }
-
-    @Test
-    fun parseLogsLimitsTailLines() {
-        val json = """{"logs":["l1","l2","l3","l4","l5"]}"""
-        assertEquals("l4\nl5", StatusFormatter.parseLogs(json, maxLines = 2))
+        assertEquals(PowerButtonMode.IDLE, StatusFormatter.resolvePowerButtonMode(vpnOn = false, preparing = false))
+        assertEquals(PowerButtonMode.PREPARING, StatusFormatter.resolvePowerButtonMode(vpnOn = false, preparing = true))
+        assertEquals(PowerButtonMode.ACTIVE, StatusFormatter.resolvePowerButtonMode(vpnOn = true, preparing = false))
     }
 }

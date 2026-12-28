@@ -1,6 +1,5 @@
 package com.ewwo.ewwonettv.ui
 
-import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
@@ -23,10 +22,6 @@ data class EwwoTvStatusState(
     val readyBrowser: Boolean = false,
     val readyAI: Boolean = false,
     val readinessReason: String = "",
-    val udpNodesVerified: Int = 0,
-    val cfCleanNodes: Int = 0,
-    val dohAliveCount: Int = 0,
-    val smartDnsAliveCount: Int = 0,
     val bytesUp: String = "0 B",
     val bytesDown: String = "0 B",
     val youtubeMediaRoute: String = "desync",
@@ -34,16 +29,22 @@ data class EwwoTvStatusState(
     val youtubeSpeedMbps: Double = 0.0
 )
 
-enum class PillTone { NEUTRAL, HEALTHY, TRANSIENT, DEGRADED }
+enum class PowerButtonMode { IDLE, PREPARING, ACTIVE }
 
 object StatusFormatter {
+    // Internal safety threshold (kept strictly under the hood, never exposed as X/3 in UI).
     const val MIN_VERIFIED_NODES_FOR_VPN = 3
     const val AUTO_RESCAN_COOLDOWN_MS = 25_000L
     const val DEAD_TUNNEL_ZERO_TICKS_LIMIT = 2
 
+    /**
+     * Checks whether the verified pool has enough real E2E-verified working nodes to start VPN.
+     * NOTE: Do NOT require `readyBrowser`, because Go core computes
+     * `readyBrowser = cfg.MasterEnabled && ...`, which is always false while VPN is stopped.
+     */
     fun canStartVpn(st: EwwoTvStatusState?): Boolean {
         if (st == null) return false
-        return st.browserNodesCount >= MIN_VERIFIED_NODES_FOR_VPN && st.readyBrowser
+        return st.browserNodesCount >= MIN_VERIFIED_NODES_FOR_VPN
     }
 
     fun shouldAutoRescan(
@@ -53,7 +54,7 @@ object StatusFormatter {
         cooldownMs: Long = AUTO_RESCAN_COOLDOWN_MS
     ): Boolean {
         if (st != null && st.isScanning) return false
-        if (st != null && st.browserNodesCount >= MIN_VERIFIED_NODES_FOR_VPN && st.readyBrowser) return false
+        if (st != null && st.browserNodesCount >= MIN_VERIFIED_NODES_FOR_VPN) return false
         return (nowMs - lastScanTriggerMs) >= cooldownMs
     }
 
@@ -67,9 +68,10 @@ object StatusFormatter {
         return st.browserNodesCount == 0 && consecutiveZeroTicks >= DEAD_TUNNEL_ZERO_TICKS_LIMIT
     }
 
-    fun formatWaitNodesText(st: EwwoTvStatusState?): String {
-        val have = (st?.browserNodesCount ?: 0).coerceAtLeast(0)
-        return "Поиск рабочих узлов: $have/$MIN_VERIFIED_NODES_FOR_VPN"
+    fun resolvePowerButtonMode(vpnOn: Boolean, preparing: Boolean): PowerButtonMode = when {
+        vpnOn -> PowerButtonMode.ACTIVE
+        preparing -> PowerButtonMode.PREPARING
+        else -> PowerButtonMode.IDLE
     }
 
     fun parseStatus(rawJson: String): EwwoTvStatusState {
@@ -93,10 +95,6 @@ object StatusFormatter {
             readyBrowser = obj.optBoolean("ready_browser", false),
             readyAI = obj.optBoolean("ready_ai", false),
             readinessReason = obj.optString("readiness_reason", ""),
-            udpNodesVerified = obj.optInt("udp_nodes_verified", 0),
-            cfCleanNodes = obj.optInt("cf_clean_nodes", 0),
-            dohAliveCount = obj.optInt("doh_alive_count", 0),
-            smartDnsAliveCount = obj.optInt("smartdns_alive_count", obj.optInt("alive_smart_dns_count", 0)),
             bytesUp = obj.optString("bytes_up", "0 B").ifBlank { "0 B" },
             bytesDown = obj.optString("bytes_down", "0 B").ifBlank { "0 B" },
             youtubeMediaRoute = obj.optString("youtube_media_route", "desync"),
@@ -105,27 +103,10 @@ object StatusFormatter {
         )
     }
 
-    fun parseLogs(rawJson: String, maxLines: Int = 60): String {
-        val trimmed = rawJson.trim()
-        if (trimmed.isEmpty()) return "Журнал пуст."
-        val arr = when {
-            trimmed.startsWith("[") -> JSONArray(trimmed)
-            trimmed.startsWith("{") -> JSONObject(trimmed).optJSONArray("logs")
-            else -> null
-        } ?: return trimmed
-        if (arr.length() == 0) return "Журнал пуст."
-        val start = (arr.length() - maxLines).coerceAtLeast(0)
-        val sb = StringBuilder()
-        for (i in start until arr.length()) {
-            sb.append(arr.optString(i)).append('\n')
-        }
-        return sb.toString().trimEnd()
-    }
-
-    fun formatActiveNodeTitle(st: EwwoTvStatusState): String {
-        if (st.activeHost.isBlank()) {
-            return if (st.isScanning) "Поиск зарубежного узла..." else "Нет активного узла"
-        }
+    fun formatActiveNodeTitle(st: EwwoTvStatusState, vpnOn: Boolean, preparing: Boolean): String {
+        if (preparing && !vpnOn) return "Идёт настройка..."
+        if (!vpnOn) return "Готов к запуску"
+        if (st.activeHost.isBlank()) return "Подключение..."
         val country = st.activeCountryName.ifBlank { "Зарубежный узел" }
         val prefix = if (st.activeFlag.isNotBlank()) "${st.activeFlag} " else ""
         val proto = if (st.activeProto.isNotBlank()) " · ${st.activeProto}" else ""
@@ -135,31 +116,5 @@ object StatusFormatter {
     fun formatActiveMetrics(st: EwwoTvStatusState): String {
         val speedStr = String.format(Locale.US, "%.1f", st.activeSpeedMbps.coerceAtLeast(0.0))
         return "Пинг: ${st.activePingMs.coerceAtLeast(0)} мс · Скорость: $speedStr Мбит/с"
-    }
-
-    fun formatPoolMetrics(st: EwwoTvStatusState): String {
-        return "UDP: ${st.udpNodesVerified} · CF чистых: ${st.cfCleanNodes} · DoH: ${st.dohAliveCount} · SmartDNS: ${st.smartDnsAliveCount}"
-    }
-
-    fun formatYouTubePill(st: EwwoTvStatusState): String {
-        return when {
-            st.youtube4kCapable -> "YouTube: 4K"
-            st.youtubeMediaRoute == "overseas_fast" -> "YouTube: Туннель"
-            st.youtubeDesync -> "YouTube: Десинк"
-            else -> "YouTube: Прямой"
-        }
-    }
-
-    fun classifyReadinessTone(st: EwwoTvStatusState, ready: Boolean, vpnActive: Boolean): PillTone {
-        if (!vpnActive) return PillTone.NEUTRAL
-        if (ready && st.browserNodesCount >= MIN_VERIFIED_NODES_FOR_VPN) return PillTone.HEALTHY
-        if (st.isScanning || !st.warmupDone || st.browserNodesCount in 1 until MIN_VERIFIED_NODES_FOR_VPN) {
-            return PillTone.TRANSIENT
-        }
-        val lower = st.readinessReason.lowercase(Locale.ROOT)
-        if (lower.contains("прогрев") || lower.contains("поиск") || lower.contains("ожидан")) {
-            return PillTone.TRANSIENT
-        }
-        return PillTone.DEGRADED
     }
 }

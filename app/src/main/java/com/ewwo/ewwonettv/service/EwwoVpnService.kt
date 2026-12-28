@@ -53,13 +53,13 @@ class EwwoVpnService : VpnService() {
             }
             ACTION_WAIT_AND_START -> {
                 cancelRequested = false
-                promoteForeground("Поиск рабочих узлов (минимум 3)...")
+                promoteForeground("Идёт настройка EwwoNet TV...")
                 worker.execute { waitForNodesAndStart() }
                 START_STICKY
             }
             ACTION_START, null -> {
                 cancelRequested = false
-                promoteForeground("Проверка рабочих узлов (минимум 3)...")
+                promoteForeground("Идёт настройка EwwoNet TV...")
                 worker.execute { waitForNodesAndStart() }
                 START_STICKY
             }
@@ -121,8 +121,7 @@ class EwwoVpnService : VpnService() {
                     lastAutoScanMs = now
                     runCatching { CoreBridge.triggerScan() }
                 }
-                val have = (st?.browserNodesCount ?: 0).coerceAtLeast(0)
-                promoteForeground("Поиск рабочих узлов: $have/${StatusFormatter.MIN_VERIFIED_NODES_FOR_VPN} (интернет ТВ свободен)")
+                promoteForeground("Идёт настройка EwwoNet TV...")
                 try {
                     Thread.sleep(2000L)
                 } catch (_: InterruptedException) {
@@ -130,7 +129,7 @@ class EwwoVpnService : VpnService() {
                 }
             }
             if (!cancelRequested) {
-                broadcastState("Не найдено 3 рабочих узла — туннель не включён, интернет ТВ не затронут")
+                broadcastState("Не удалось подключиться — попробуйте позже")
             }
             stopVpnAndSelfInternal()
         } catch (t: Throwable) {
@@ -148,7 +147,7 @@ class EwwoVpnService : VpnService() {
         }
         val checkSt = readCurrentStatus()
         if (!StatusFormatter.canStartVpn(checkSt)) {
-            broadcastState("Нужно минимум ${StatusFormatter.MIN_VERIFIED_NODES_FOR_VPN} проверенных узла перед включением")
+            broadcastState("Подключение пока не готово — идёт подбор маршрутов")
             stopVpnAndSelfInternal()
             return
         }
@@ -208,7 +207,7 @@ class EwwoVpnService : VpnService() {
             return
         }
         consecutiveZeroTicks = 0
-        promoteForeground("Защита EwwoNet TV активна (${checkSt?.browserNodesCount ?: 3} узлов)")
+        promoteForeground("Ускорение EwwoNet TV активно")
         startWatchdog()
         broadcastState(null)
     }

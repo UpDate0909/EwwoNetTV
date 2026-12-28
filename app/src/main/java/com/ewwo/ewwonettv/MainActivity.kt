@@ -7,8 +7,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.VpnService
 import android.os.Bundle
+import android.text.method.LinkMovementMethod
+import android.text.util.Linkify
 import android.view.View
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,7 +23,7 @@ import com.ewwo.ewwonettv.core.CoreBridge
 import com.ewwo.ewwonettv.databinding.ActivityMainBinding
 import com.ewwo.ewwonettv.service.EwwoVpnService
 import com.ewwo.ewwonettv.ui.EwwoTvStatusState
-import com.ewwo.ewwonettv.ui.PillTone
+import com.ewwo.ewwonettv.ui.PowerButtonMode
 import com.ewwo.ewwonettv.ui.StatusFormatter
 import com.ewwo.ewwonettv.update.PendingTvUpdate
 import com.ewwo.ewwonettv.update.TvUpdateController
@@ -42,8 +43,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingUpdate: PendingTvUpdate? = null
     private var dismissedUpdateVersion = ""
     private var pendingInstallAfterPermission = false
-    private var waitingForMinNodes = false
-    private var autoStartTriggered = false
+    private var isPreparing = false
+    private var serviceStartSent = false
 
     private val vpnPrepareLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -51,8 +52,10 @@ class MainActivity : AppCompatActivity() {
         if (result.resultCode == RESULT_OK) {
             startVpnServiceNow()
         } else {
-            waitingForMinNodes = false
-            toast("Разрешение VPN не выдано")
+            isPreparing = false
+            serviceStartSent = false
+            renderPowerButton(false)
+            toast("Разрешение на подключение не выдано")
         }
     }
 
@@ -72,7 +75,11 @@ class MainActivity : AppCompatActivity() {
     private val vpnStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val err = intent?.getStringExtra(EwwoVpnService.EXTRA_ERROR)
-            if (!err.isNullOrBlank()) toast(err)
+            if (!err.isNullOrBlank()) {
+                isPreparing = false
+                serviceStartSent = false
+                toast(err)
+            }
             lifecycleScope.launch { refreshStatusSuspended() }
         }
     }
@@ -84,9 +91,9 @@ class MainActivity : AppCompatActivity() {
 
         binding.tvVersionBadge.text = "v${BuildConfig.VERSION_NAME}"
         setupActions()
+        renderPowerButton(false)
         binding.btnPower.requestFocus()
 
-        // Immediately surface any already-downloaded SHA-256-verified TV update.
         val cached = TvUpdateController.loadPendingUpdate(File(filesDir, "updates"), BuildConfig.VERSION_NAME)
         if (cached != null) showUpdateBanner(cached)
 
@@ -136,7 +143,7 @@ class MainActivity : AppCompatActivity() {
             lastAutoScanMs = System.currentTimeMillis()
             lifecycleScope.launch(Dispatchers.IO) {
                 runCatching { CoreBridge.triggerScan() }
-                    .onSuccess { withContext(Dispatchers.Main) { toast("Поиск новых узлов запущен") } }
+                    .onSuccess { withContext(Dispatchers.Main) { toast("Обновление узлов запущено") } }
                     .onFailure { withContext(Dispatchers.Main) { toast("Не удалось запустить поиск: ${it.message}") } }
             }
         }
@@ -147,7 +154,6 @@ class MainActivity : AppCompatActivity() {
                     .onFailure { withContext(Dispatchers.Main) { toast("Ошибка переключения: ${it.message}") } }
             }
         }
-        binding.btnLogs.setOnClickListener { showLogsDialog() }
         binding.btnCheckUpdate.setOnClickListener {
             val upd = pendingUpdate
             if (upd != null) {
@@ -168,52 +174,54 @@ class MainActivity : AppCompatActivity() {
 
     private fun onPowerClicked() {
         if (CoreBridge.isVpnRunning()) {
-            waitingForMinNodes = false
-            autoStartTriggered = true
+            isPreparing = false
+            serviceStartSent = false
             getSharedPreferences(PackageBootReceiver.PREFS_NAME, MODE_PRIVATE)
                 .edit()
                 .putBoolean(PackageBootReceiver.KEY_USER_MANUALLY_STOPPED, true)
                 .apply()
             EwwoVpnService.stop(this)
-            toast("Отключение защиты...")
+            toast("Отключение ускорения...")
+            renderPowerButton(false)
             return
         }
-        if (waitingForMinNodes) {
-            waitingForMinNodes = false
+        if (isPreparing) {
+            isPreparing = false
+            serviceStartSent = false
             getSharedPreferences(PackageBootReceiver.PREFS_NAME, MODE_PRIVATE)
                 .edit()
                 .putBoolean(PackageBootReceiver.KEY_USER_MANUALLY_STOPPED, true)
                 .apply()
-            toast("Ожидание узлов отменено — интернет ТВ свободен")
-            renderPowerButton(false, lastStatusState)
+            EwwoVpnService.stop(this)
+            renderPowerButton(false)
             return
         }
         getSharedPreferences(PackageBootReceiver.PREFS_NAME, MODE_PRIVATE)
             .edit()
             .putBoolean(PackageBootReceiver.KEY_USER_MANUALLY_STOPPED, false)
             .apply()
+        isPreparing = true
+        serviceStartSent = false
+        renderPowerButton(false)
         if (StatusFormatter.canStartVpn(lastStatusState)) {
             requestVpnConsentAndStart()
         } else {
-            waitingForMinNodes = true
             lastAutoScanMs = System.currentTimeMillis()
             lifecycleScope.launch(Dispatchers.IO) { runCatching { CoreBridge.triggerScan() } }
-            toast("Сначала найдём минимум 3 рабочих узла — защита включится сама")
-            renderPowerButton(false, lastStatusState)
         }
     }
 
     private fun requestVpnConsentAndStart() {
-        if (!StatusFormatter.canStartVpn(lastStatusState)) {
-            waitingForMinNodes = true
-            return
-        }
-        waitingForMinNodes = false
+        if (serviceStartSent) return
         val prepareIntent = runCatching { VpnService.prepare(this) }.getOrNull()
         if (prepareIntent != null) {
             try {
+                serviceStartSent = true
                 vpnPrepareLauncher.launch(prepareIntent)
             } catch (_: ActivityNotFoundException) {
+                isPreparing = false
+                serviceStartSent = false
+                renderPowerButton(false)
                 toast("Прошивка ТВ не открыла системное окно VPN-разрешения")
             }
         } else {
@@ -222,8 +230,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVpnServiceNow() {
+        serviceStartSent = true
         EwwoVpnService.start(this)
-        toast("Запуск защиты EwwoNet TV...")
     }
 
     private suspend fun refreshStatusSuspended() {
@@ -233,56 +241,47 @@ class MainActivity : AppCompatActivity() {
         val st = if (statusJson.isNullOrBlank()) null else runCatching { StatusFormatter.parseStatus(statusJson) }.getOrNull()
         lastStatusState = st
 
+        if (vpnOn) {
+            isPreparing = false
+            serviceStartSent = false
+        }
+
         val now = System.currentTimeMillis()
-        // Keep hunting automatically whenever verified pool has fewer than 3 working nodes (with safe cooldown).
+        // Keep searching silently in the background whenever pool is below internal minimum.
         if (StatusFormatter.shouldAutoRescan(st, now, lastAutoScanMs)) {
             lastAutoScanMs = now
             withContext(Dispatchers.IO) { runCatching { CoreBridge.triggerScan() } }
         }
 
-        val prefs = getSharedPreferences(PackageBootReceiver.PREFS_NAME, MODE_PRIVATE)
-        val manuallyStopped = prefs.getBoolean(PackageBootReceiver.KEY_USER_MANUALLY_STOPPED, false)
-        // Strict 3-node gate: auto-start or finish queued start ONLY once >= 3 verified working nodes exist.
-        if (!vpnOn && !manuallyStopped && StatusFormatter.canStartVpn(st)) {
-            if (waitingForMinNodes || !autoStartTriggered) {
-                autoStartTriggered = true
-                requestVpnConsentAndStart()
-            }
+        if (isPreparing && !vpnOn && !serviceStartSent && StatusFormatter.canStartVpn(st)) {
+            requestVpnConsentAndStart()
         }
 
-        renderPowerButton(vpnOn, st)
+        renderPowerButton(vpnOn)
         if (st != null) renderStatus(st, vpnOn)
     }
 
-    private fun renderPowerButton(vpnOn: Boolean, st: EwwoTvStatusState?) {
-        val have = (st?.browserNodesCount ?: 0).coerceAtLeast(0)
-        when {
-            vpnOn -> {
-                binding.btnPower.text = getString(R.string.btn_disconnect)
-                binding.btnPower.setBackgroundResource(R.drawable.bg_tv_btn_power_on)
-                binding.btnPower.setTextColor(getColor(R.color.ewwo_text_primary))
-                binding.tvStateBadge.text = "Защита активна ($have)"
-                binding.tvStateBadge.setTextColor(getColor(R.color.ewwo_primary))
-            }
-            waitingForMinNodes -> {
-                binding.btnPower.text = "Поиск узлов: $have/3 • Отмена"
-                binding.btnPower.setBackgroundResource(R.drawable.bg_tv_btn_secondary)
-                binding.btnPower.setTextColor(getColor(R.color.ewwo_amber))
-                binding.tvStateBadge.text = StatusFormatter.formatWaitNodesText(st)
-                binding.tvStateBadge.setTextColor(getColor(R.color.ewwo_amber))
-            }
-            !StatusFormatter.canStartVpn(st) -> {
-                binding.btnPower.text = "Найти 3 узла и включить ($have/3)"
-                binding.btnPower.setBackgroundResource(R.drawable.bg_tv_btn_power_off)
-                binding.btnPower.setTextColor(getColor(R.color.ewwo_bg))
-                binding.tvStateBadge.text = StatusFormatter.formatWaitNodesText(st)
-                binding.tvStateBadge.setTextColor(getColor(R.color.ewwo_amber))
-            }
-            else -> {
+    private fun renderPowerButton(vpnOn: Boolean) {
+        when (StatusFormatter.resolvePowerButtonMode(vpnOn, isPreparing)) {
+            PowerButtonMode.IDLE -> {
                 binding.btnPower.text = getString(R.string.btn_connect)
-                binding.btnPower.setBackgroundResource(R.drawable.bg_tv_btn_power_off)
-                binding.btnPower.setTextColor(getColor(R.color.ewwo_bg))
-                binding.tvStateBadge.text = "Готово ($have узлов)"
+                binding.btnPower.setBackgroundResource(R.drawable.bg_tv_btn_idle)
+                binding.btnPower.setTextColor(0xFF06121F.toInt())
+                binding.tvStateBadge.text = "Отключён"
+                binding.tvStateBadge.setTextColor(getColor(R.color.ewwo_text_secondary))
+            }
+            PowerButtonMode.PREPARING -> {
+                binding.btnPower.text = getString(R.string.btn_configuring)
+                binding.btnPower.setBackgroundResource(R.drawable.bg_tv_btn_orange)
+                binding.btnPower.setTextColor(0xFF1A1002.toInt())
+                binding.tvStateBadge.text = "Настройка..."
+                binding.tvStateBadge.setTextColor(getColor(R.color.ewwo_amber))
+            }
+            PowerButtonMode.ACTIVE -> {
+                binding.btnPower.text = getString(R.string.btn_disconnect)
+                binding.btnPower.setBackgroundResource(R.drawable.bg_tv_btn_green)
+                binding.btnPower.setTextColor(0xFF041D15.toInt())
+                binding.tvStateBadge.text = "Активно"
                 binding.tvStateBadge.setTextColor(getColor(R.color.ewwo_primary))
             }
         }
@@ -290,31 +289,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderStatus(st: EwwoTvStatusState, vpnOn: Boolean) {
         binding.btnToggleYtDesync.text = if (st.youtubeDesync) "YouTube Desync: ВКЛ" else "YouTube Desync: ВЫКЛ"
-        binding.pillBrowser.text = "Узлы: ${st.browserNodesCount}/${StatusFormatter.MIN_VERIFIED_NODES_FOR_VPN}"
-        binding.pillAI.text = "ИИ: ${st.aiNodesCount}"
-        binding.pillYouTube.text = StatusFormatter.formatYouTubePill(st)
-
-        applyPillTone(binding.pillBrowser, StatusFormatter.classifyReadinessTone(st, st.readyBrowser, vpnOn || st.browserNodesCount > 0))
-        applyPillTone(binding.pillAI, StatusFormatter.classifyReadinessTone(st, st.readyAI, vpnOn))
-        applyPillTone(binding.pillYouTube, if (!vpnOn) PillTone.NEUTRAL else if (st.youtubeDesync) PillTone.HEALTHY else PillTone.TRANSIENT)
-
-        binding.tvActiveNode.text = if (!StatusFormatter.canStartVpn(st) && !vpnOn) {
-            "${StatusFormatter.formatWaitNodesText(st)} — интернет ТВ свободен"
-        } else {
-            StatusFormatter.formatActiveNodeTitle(st)
-        }
+        binding.tvActiveNode.text = StatusFormatter.formatActiveNodeTitle(st, vpnOn, isPreparing)
         binding.tvActiveMetrics.text = StatusFormatter.formatActiveMetrics(st)
-        binding.tvWarmupStatus.text = st.warmupStatus.ifBlank {
-            if (!StatusFormatter.canStartVpn(st)) {
-                "Туннель включится только после проверки минимум 3 рабочих узлов."
-            } else if (vpnOn) {
-                "Защита работает в штатном режиме"
-            } else {
-                "Нажмите OK на кнопке включения"
-            }
+        binding.tvWarmupStatus.text = when {
+            vpnOn -> "Ускорение работает"
+            isPreparing -> "Идёт подготовка и проверка подключения..."
+            st.isScanning -> "Подготовка в фоновом режиме..."
+            else -> "Нажмите «Запустить», чтобы включить ускорение."
         }
-        binding.progressWarmup.progress = st.warmupProgress.coerceIn(0, 100)
-        binding.tvPoolMetrics.text = StatusFormatter.formatPoolMetrics(st)
+        binding.progressWarmup.progress = when {
+            vpnOn -> 100
+            isPreparing -> st.warmupProgress.coerceIn(15, 95)
+            else -> st.warmupProgress.coerceIn(0, 100)
+        }
         binding.tvTrafficMetrics.text = "Трафик: ↑ ${st.bytesUp}  ·  ↓ ${st.bytesDown}"
     }
 
@@ -345,7 +332,7 @@ class MainActivity : AppCompatActivity() {
         pendingUpdate = upd
         binding.btnCheckUpdate.text = "Обновить v${upd.version}"
         if (dismissedUpdateVersion == upd.version) return
-        binding.tvUpdateMessage.text = "Скачано и проверено (SHA-256) обновление EwwoNet TV v${upd.version}"
+        binding.tvUpdateMessage.text = "Готово обновление EwwoNet TV v${upd.version}"
         binding.cardTvUpdate.visibility = View.VISIBLE
     }
 
@@ -359,49 +346,27 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun applyPillTone(tv: TextView, tone: PillTone) {
-        val colorRes = when (tone) {
-            PillTone.HEALTHY -> R.color.ewwo_primary
-            PillTone.TRANSIENT -> R.color.ewwo_amber
-            PillTone.DEGRADED -> R.color.ewwo_red
-            PillTone.NEUTRAL -> R.color.ewwo_text_secondary
-        }
-        tv.setTextColor(getColor(colorRes))
-    }
-
-    private fun showLogsDialog() {
-        lifecycleScope.launch {
-            val raw = withContext(Dispatchers.IO) { CoreBridge.getLogsJson().orEmpty() }
-            val text = StatusFormatter.parseLogs(raw)
-            val tv = TextView(this@MainActivity).apply {
-                this.text = text
-                textSize = 13f
-                setTextColor(getColor(R.color.ewwo_text_primary))
-                setPadding(36, 24, 36, 24)
-            }
-            val scroll = ScrollView(this@MainActivity).apply { addView(tv) }
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("Журнал EwwoNet TV")
-                .setView(scroll)
-                .setPositiveButton("Закрыть", null)
-                .show()
-        }
-    }
-
     private fun showAboutDialog() {
         val msg = """
             EwwoNet TV v${BuildConfig.VERSION_NAME} (код ${BuildConfig.VERSION_CODE})
-            Издатель и разработчик: UpDate0909
+
+            Разработчик и издатель: UpDate0909
             Telegram: https://t.me/UpDate0909 (@UpDate0909)
             Официальный сайт: https://ewwonet.ewwo.workers.dev/
             Поддержать: https://ewwonet.ewwo.workers.dev/donate/
-
-            Безопасный старт: VPN-туннель не включается, пока не будут найдены и проверены минимум 3 рабочих узла (интернет ТВ остаётся свободным при поиске).
-            Автообновление: проверяет релизы androidTv с проверкой размера, PK-заголовка и SHA-256.
         """.trimIndent()
+        val tv = TextView(this).apply {
+            text = msg
+            textSize = 15f
+            setTextColor(getColor(R.color.ewwo_text_primary))
+            setLinkTextColor(getColor(R.color.ewwo_accent))
+            setPadding(48, 32, 48, 24)
+            autoLinkMask = Linkify.WEB_URLS
+            movementMethod = LinkMovementMethod.getInstance()
+        }
         AlertDialog.Builder(this)
             .setTitle("О программе EwwoNet TV")
-            .setMessage(msg)
+            .setView(tv)
             .setPositiveButton("Закрыть", null)
             .show()
     }

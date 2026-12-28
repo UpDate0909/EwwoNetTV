@@ -1,6 +1,7 @@
 package com.ewwo.ewwonettv
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -22,13 +23,18 @@ class TvManifestAndLayoutTest {
     }
 
     @Test
-    fun tvLayoutDefinesDeterministicDpadFocusOtaAndAttribution() {
+    fun tvLayoutIsCleanWithoutRemovedElementsOrInternalCounts() {
         val layout = File("src/main/res/layout/activity_main.xml").readText()
-        assertTrue(layout.contains("nextFocusDown=\"@id/btnRescan\""))
-        assertTrue(layout.contains("nextFocusRight=\"@id/btnToggleYtDesync\""))
+        assertFalse(layout.contains("btnLogs"))
+        assertFalse(layout.contains("pillBrowser"))
+        assertFalse(layout.contains("pillAI"))
+        assertFalse(layout.contains("pillYouTube"))
+        assertFalse(layout.contains("tvFooterAttribution"))
+        assertFalse(layout.contains("/3"))
         assertTrue(layout.contains("btnCheckUpdate"))
+        assertTrue(layout.contains("btnAbout"))
         assertTrue(layout.contains("cardTvUpdate"))
-        assertTrue(layout.contains("UpDate0909"))
-        assertEquals("2.10.267", File("../VERSION").readText().trim())
+        assertTrue(layout.contains("nextFocusDown=\"@id/btnRescan\""))
+        assertEquals("2.10.268", File("../VERSION").readText().trim())
     }
 }
