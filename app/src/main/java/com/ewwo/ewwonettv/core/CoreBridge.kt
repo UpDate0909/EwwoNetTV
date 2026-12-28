@@ -88,6 +88,8 @@ object CoreBridge {
 
     fun getLogsJson(): String? = if (!initialized) null else runCatching { Mobilecore.getLogsJSON() }.getOrNull()
 
+    fun getProxyAddr(): String = if (!initialized) "" else runCatching { Mobilecore.proxyAddr().orEmpty() }.getOrDefault("")
+
     fun triggerScan(): String = Mobilecore.triggerScan()
 
     fun toggleSetting(feature: String): String = Mobilecore.toggleSetting(feature)

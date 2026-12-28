@@ -54,6 +54,24 @@ class TvUpdateControllerTest {
         assertNotNull(rel)
         assertEquals("2.10.268", rel?.version)
         assertEquals("https://ewwonet.ewwo.workers.dev/downloads/EwwoNetTV_v2.10.268.apk", rel?.url)
+
+        val ghJson = """
+            {
+              "tag_name": "v2.10.273",
+              "body": "SHA-256: `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`",
+              "assets": [
+                {
+                  "name": "EwwoNetTV_v2.10.273.apk",
+                  "size": 18871754,
+                  "browser_download_url": "https://github.com/UpDate0909/EwwoNetTV/releases/download/v2.10.273/EwwoNetTV_v2.10.273.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val ghRel = TvUpdateController.parseGitHubLatestTvRelease(ghJson)
+        assertNotNull(ghRel)
+        assertEquals("2.10.273", ghRel?.version)
+        assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", ghRel?.sha256)
     }
 
     @Test

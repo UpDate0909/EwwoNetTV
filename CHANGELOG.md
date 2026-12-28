@@ -1,5 +1,14 @@
 # Changelog — EwwoNet TV
 
+## [2.10.273] - 2026-12-28
+- **Прямой доступ (без прокси) для «24ТВ» и российских ТВ-приложений (`versionCode 210273`):**
+  - В Go-ядро (`internal/dns/pac_rules.go`) добавлены домены `24h.tv` (включая все CDN `*.24h.tv`), `smotreshka.tv`, `peers.tv`, `limehd.tv`, `premier.one`, `more.tv` в `russianExactOrSuffix` (`laneDirect`).
+  - В `EwwoVpnService.kt` добавлен прямой обход `tun0` (`addDisallowedApplication`) для установленных российских ТВ-приложений: `ag.tv.a24h` (**24ТВ**), `ru.ivi.client`, `tv.okko.androidtv`, `ru.more.play`, `ru.rt.video.app.tv`, `ru.rutube.app`, `ru.kinopoisk`, `ru.kinopoisk.tv`, `gpm.tnt_premier`, `ru.mts.mtstv`, `com.vk.tv`, `ru.cn.tv`, `ru.vgtrk.smotrim.tv`. (`SmartTube` и `YouTube TV` остаются ускоряемыми!)
+- **Исправлено OTA-обновление на ТВ (прямой путь + GitHub API + локальный прокси EwwoNet):**
+  - В `TvUpdateController.kt` добавлен резервный источник `https://api.github.com/repos/UpDate0909/EwwoNetTV/releases/latest` (с проверкой allowlist, размера, `PK\x03\x04` и `SHA-256`) и автоматический переход через локальный прокси ядра (`CoreBridge.getProxyAddr()` → `Mobilecore.proxyAddr()`), если российский провайдер блокирует `workers.dev` или GitHub.
+  - В `MainActivity.kt` при неудачной фоновой проверке повтор идёт через `2 минуты` (вместо `30`), а также автоматически запускается при подключении VPN; при ручном нажатии «Обновление» после загрузки сразу открывается окно установки, а при ошибке показывается читаемый диалог `AlertDialog` вместо исчезающего тоста.
+- Обновлены unit-тесты `TvUpdateControllerTest` и `TvStopTeardownTest`.
+
 ## [2.10.272] - 2026-12-28
 - **Чистое отключение туннеля и мгновенный возврат интернета по кабелю Ethernet на Салют ТВ (`1.103.91-b32274`, `versionCode 210272`):**
   - В `CoreBridge.kt` добавлен ограниченный по времени синхронный `stopVpnBlocking(timeoutMs = 2500L)`.

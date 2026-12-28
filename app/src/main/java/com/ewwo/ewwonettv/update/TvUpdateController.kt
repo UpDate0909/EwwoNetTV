@@ -15,6 +15,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
@@ -40,12 +42,15 @@ data class PendingTvUpdate(
 
 /**
  * Self-contained Android TV OTA updater that strictly reads `androidTv` from `/api/latest`
- * (never the phone `android` APK), validates allowlisted HTTPS origins, verifies exact size,
- * ZIP/APK header (`PK\x03\x04`), and SHA-256, and persists verified downloads across restarts.
+ * (or falls back to the official GitHub Releases API `UpDate0909/EwwoNetTV`), automatically
+ * tries direct connection first and then EwwoNet's local HTTP proxy (`proxyAddrProvider`)
+ * when an ISP blocks Cloudflare Workers / GitHub, and verifies allowlisted HTTPS origin,
+ * exact byte size, ZIP/APK header (`PK\x03\x04`), and SHA-256.
  */
 object TvUpdateController {
 
     const val LATEST_API_URL = "https://ewwonet.ewwo.workers.dev/api/latest"
+    const val GITHUB_LATEST_API_URL = "https://api.github.com/repos/UpDate0909/EwwoNetTV/releases/latest"
     private const val SITE_BASE = "https://ewwonet.ewwo.workers.dev"
     private const val PENDING_FILE_NAME = "pending_tv_update.json"
     private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
@@ -115,6 +120,37 @@ object TvUpdateController {
         )
     }
 
+    fun parseGitHubLatestTvRelease(rawJson: String): TvReleaseInfo? {
+        val root = JSONObject(rawJson)
+        val tag = root.optString("tag_name", "").trim().removePrefix("v").removePrefix("V")
+        val body = root.optString("body", "").trim()
+        val assets = root.optJSONArray("assets") ?: return null
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val name = a.optString("name", "").trim()
+            val url = a.optString("browser_download_url", "").trim()
+            val size = a.optLong("size", 0L)
+            if (!name.startsWith("EwwoNetTV_") || !name.endsWith(".apk")) continue
+            if (!isAllowedTvDownloadUrl(url)) continue
+            if (name.contains("/") || name.contains("\\") || name.contains("..")) continue
+            val digestRaw = a.optString("digest", "").trim().lowercase(Locale.ROOT)
+            val shaFromDigest = if (digestRaw.startsWith("sha256:")) digestRaw.removePrefix("sha256:") else ""
+            val shaFromBody = Regex("SHA-256:\\s*`?([0-9a-fA-F]{64})`?").find(body)?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
+            val sha = shaFromDigest.ifEmpty { shaFromBody }
+            if (tag.isEmpty()) return null
+            return TvReleaseInfo(
+                available = true,
+                version = tag,
+                url = url,
+                fileName = name,
+                sha256 = sha,
+                sizeBytes = size,
+                notes = body.take(240)
+            )
+        }
+        return null
+    }
+
     fun verifyApkFile(file: File, expectedSize: Long, expectedSha256: String): Boolean {
         if (!file.isFile) return false
         val len = file.length()
@@ -123,7 +159,6 @@ object TvUpdateController {
         FileInputStream(file).use { fis ->
             val hdr = ByteArray(4)
             if (fis.read(hdr) != 4) return false
-            // APK is a ZIP archive starting with PK\x03\x04
             if (hdr[0] != 0x50.toByte() || hdr[1] != 0x4B.toByte() || hdr[2] != 0x03.toByte() || hdr[3] != 0x04.toByte()) {
                 return false
             }
@@ -189,90 +224,139 @@ object TvUpdateController {
         runCatching { File(updatesDir, PENDING_FILE_NAME).delete() }
     }
 
+    private fun parseProxyAddr(raw: String): Proxy? {
+        val clean = raw.trim()
+        val idx = clean.lastIndexOf(':')
+        if (idx <= 0 || idx >= clean.length - 1) return null
+        val host = clean.substring(0, idx).trim()
+        val port = clean.substring(idx + 1).trim().toIntOrNull() ?: return null
+        if (host.isEmpty() || port !in 1..65535) return null
+        return Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+    }
+
+    private fun candidateProxies(proxyAddrProvider: () -> String): List<Proxy?> {
+        val local = parseProxyAddr(proxyAddrProvider())
+        return if (local != null) listOf(Proxy.NO_PROXY, local) else listOf(Proxy.NO_PROXY)
+    }
+
     /**
-     * Checks `/api/latest` for a newer `androidTv` release and downloads + SHA-256-verifies
-     * it in the background when available. Returns the verified PendingTvUpdate or null.
+     * Checks `/api/latest` and falls back to GitHub Releases API (direct, then through EwwoNet's
+     * local HTTP proxy when available) so TV OTA works even if the ISP blocks Cloudflare Workers.
      */
-    fun checkAndDownloadIfNewer(context: Context): PendingTvUpdate? {
+    fun checkAndDownloadIfNewer(context: Context, proxyAddrProvider: () -> String = { "" }): PendingTvUpdate? {
         val updatesDir = File(context.filesDir, "updates")
         if (!updatesDir.exists()) updatesDir.mkdirs()
         loadPendingUpdate(updatesDir, BuildConfig.VERSION_NAME)?.let { return it }
 
-        val json = try {
-            httpGetTextWithRetry(LATEST_API_URL)
-        } catch (err: Throwable) {
-            throw IllegalStateException("[API] ${err.javaClass.simpleName}: ${err.message ?: "нет ответа"}")
-        }
-        val rel = parseLatestTvRelease(json) ?: return null
-        if (compareVersions(rel.version, BuildConfig.VERSION_NAME) <= 0) return null
+        val proxies = candidateProxies(proxyAddrProvider)
+        var rel: TvReleaseInfo? = null
+        var lastApiErr: Throwable? = null
+        var preferProxy: Proxy? = null
 
-        val dest = File(updatesDir, rel.fileName)
-        if (verifyApkFile(dest, rel.sizeBytes, rel.sha256)) {
-            val pending = PendingTvUpdate(rel.version, rel.fileName, dest.absolutePath, rel.sha256, rel.sizeBytes, rel.notes)
+        val endpoints = listOf(
+            LATEST_API_URL to ::parseLatestTvRelease,
+            GITHUB_LATEST_API_URL to ::parseGitHubLatestTvRelease
+        )
+        outer@ for (px in proxies) {
+            for ((url, parser) in endpoints) {
+                try {
+                    val json = httpGetText(url, px)
+                    val parsed = parser(json)
+                    if (parsed != null) {
+                        rel = parsed
+                        preferProxy = px
+                        break@outer
+                    }
+                } catch (err: Throwable) {
+                    lastApiErr = err
+                }
+            }
+        }
+        val release = rel ?: if (lastApiErr != null) {
+            throw IllegalStateException("[API] ${lastApiErr.javaClass.simpleName}: ${lastApiErr.message ?: "нет ответа"}")
+        } else {
+            return null
+        }
+
+        if (compareVersions(release.version, BuildConfig.VERSION_NAME) <= 0) return null
+
+        val dest = File(updatesDir, release.fileName)
+        if (verifyApkFile(dest, release.sizeBytes, release.sha256)) {
+            val pending = PendingTvUpdate(release.version, release.fileName, dest.absolutePath, release.sha256, release.sizeBytes, release.notes)
             savePendingUpdate(updatesDir, pending)
             return pending
         }
 
-        val tmp = File(updatesDir, "${rel.fileName}.tmp")
-        try {
-            downloadAllowlisted(rel.url, tmp)
-        } catch (err: Throwable) {
-            runCatching { tmp.delete() }
-            throw IllegalStateException("[DL] ${err.javaClass.simpleName}: ${err.message ?: "ошибка загрузки"}")
+        val tmp = File(updatesDir, "${release.fileName}.tmp")
+        val dlOrder = buildList {
+            if (preferProxy != null) add(preferProxy)
+            for (px in proxies) if (px != preferProxy) add(px)
         }
-        if (!verifyApkFile(tmp, rel.sizeBytes, rel.sha256)) {
+        val urlOrder = buildList {
+            add(release.url)
+            val ghUrl = "https://github.com/UpDate0909/EwwoNetTV/releases/download/v${release.version}/${release.fileName}"
+            if (ghUrl != release.url) add(ghUrl)
+        }
+        var downloaded = false
+        var lastDlErr: Throwable? = null
+        dlOuter@ for (px in dlOrder) {
+            for (dlUrl in urlOrder) {
+                try {
+                    downloadAllowlisted(dlUrl, tmp, px)
+                    downloaded = true
+                    break@dlOuter
+                } catch (err: Throwable) {
+                    lastDlErr = err
+                    runCatching { tmp.delete() }
+                }
+            }
+        }
+        if (!downloaded) {
+            throw IllegalStateException("[DL] ${lastDlErr?.javaClass?.simpleName}: ${lastDlErr?.message ?: "ошибка загрузки"}")
+        }
+        if (!verifyApkFile(tmp, release.sizeBytes, release.sha256)) {
             runCatching { tmp.delete() }
-            throw IllegalStateException("[SHA] Проверка SHA-256 или размера обновления v${rel.version} не пройдена")
+            throw IllegalStateException("[SHA] Проверка SHA-256 или размера обновления v${release.version} не пройдена")
         }
         if (dest.exists()) dest.delete()
         if (!tmp.renameTo(dest)) {
             tmp.copyTo(dest, overwrite = true)
             tmp.delete()
         }
-        val pending = PendingTvUpdate(rel.version, rel.fileName, dest.absolutePath, rel.sha256, dest.length(), rel.notes)
+        val pending = PendingTvUpdate(release.version, release.fileName, dest.absolutePath, release.sha256, dest.length(), release.notes)
         savePendingUpdate(updatesDir, pending)
         return pending
     }
 
-    private fun httpGetTextWithRetry(urlStr: String): String {
-        var lastErr: Throwable? = null
-        for (attempt in 0..1) {
-            try {
-                return httpGetText(urlStr)
-            } catch (err: Throwable) {
-                lastErr = err
-                if (attempt == 0) runCatching { Thread.sleep(800L) }
-            }
-        }
-        throw lastErr ?: IllegalStateException("пустая ошибка")
-    }
+    private fun openConn(u: URL, proxy: Proxy?): HttpURLConnection =
+        (if (proxy != null && proxy != Proxy.NO_PROXY) u.openConnection(proxy) else u.openConnection()) as HttpURLConnection
 
-    private fun httpGetText(urlStr: String): String {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 25_000
+    private fun httpGetText(urlStr: String, proxy: Proxy?): String {
+        val conn = openConn(URL(urlStr), proxy).apply {
+            connectTimeout = 15_000
+            readTimeout = 20_000
             instanceFollowRedirects = false
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "EwwoNetTV/${BuildConfig.VERSION_NAME}")
         }
         try {
             val code = conn.responseCode
-            if (code !in 200..299) throw IllegalStateException("API обновления вернул HTTP $code")
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
             return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun downloadAllowlisted(startUrl: String, destFile: File) {
+    private fun downloadAllowlisted(startUrl: String, destFile: File, proxy: Proxy?) {
         var cur = startUrl
         for (hop in 0 until 6) {
             val u = URL(cur)
             if (u.protocol != "https" || !ALLOWED_REDIRECT_HOSTS.contains(u.host.lowercase(Locale.ROOT))) {
                 throw SecurityException("Заблокирован недоверенный URL обновления: $cur")
             }
-            val conn = (u.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
+            val conn = openConn(u, proxy).apply {
+                connectTimeout = 18_000
                 readTimeout = 90_000
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "EwwoNetTV/${BuildConfig.VERSION_NAME}")
@@ -285,7 +369,7 @@ object TvUpdateController {
                     cur = URL(u, loc).toString()
                     continue
                 }
-                if (code !in 200..299) throw IllegalStateException("Ошибка загрузки APK: HTTP $code")
+                if (code !in 200..299) throw IllegalStateException("HTTP $code")
                 conn.inputStream.use { inp ->
                     FileOutputStream(destFile).use { out ->
                         inp.copyTo(out, 64 * 1024)
@@ -312,7 +396,7 @@ object TvUpdateController {
     ) {
         val file = File(pending.filePath)
         if (!verifyApkFile(file, pending.sizeBytes, pending.sha256)) {
-            onError("Проверенный APK повреждён или отсутствует. Запустите проверку обновления снова.")
+            onError("[SHA] Проверенный APK повреждён или отсутствует. Запустите проверку обновления снова.")
             return
         }
         if (needsUnknownSourcesPermission(activity)) {
@@ -353,7 +437,7 @@ object TvUpdateController {
             }
             activity.startActivity(intent)
         }.onFailure { err ->
-            onError("Не удалось открыть установщик ТВ: ${err.message}")
+            onError("[INSTALL] Не удалось открыть установщик ТВ: ${err.javaClass.simpleName}: ${err.message}")
         }
     }
 }

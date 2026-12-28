@@ -171,6 +171,9 @@ class EwwoVpnService : VpnService() {
             }
         }
         runCatching { builder.addDisallowedApplication(packageName) }
+        for (ruPkg in RUSSIAN_TV_DIRECT_PACKAGES) {
+            runCatching { builder.addDisallowedApplication(ruPkg) }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
@@ -326,6 +329,21 @@ class EwwoVpnService : VpnService() {
         private const val WATCHDOG_INTERVAL_SEC = 15L
         private const val WAIT_FOR_NODES_TIMEOUT_MS = 3 * 60 * 1000L
         private const val STOP_TIMEOUT_MS = 2500L
+        val RUSSIAN_TV_DIRECT_PACKAGES = listOf(
+            "ag.tv.a24h", // 24ТВ (24h.tv)
+            "ru.ivi.client", // Иви
+            "tv.okko.androidtv", // Okko TV
+            "ru.more.play", // Okko / More
+            "ru.rt.video.app.tv", // Wink TV
+            "ru.rutube.app", // Rutube
+            "ru.kinopoisk", // Кинопоиск
+            "ru.kinopoisk.tv", // Кинопоиск TV
+            "gpm.tnt_premier", // PREMIER
+            "ru.mts.mtstv", // KION
+            "com.vk.tv", // VK Видео TV
+            "ru.cn.tv", // Peers.TV
+            "ru.vgtrk.smotrim.tv" // Смотрим TV
+        )
         const val ACTION_START = "com.ewwo.ewwonettv.action.START_VPN"
         const val ACTION_WAIT_AND_START = "com.ewwo.ewwonettv.action.WAIT_AND_START_VPN"
         const val ACTION_STOP = "com.ewwo.ewwonettv.action.STOP_VPN"

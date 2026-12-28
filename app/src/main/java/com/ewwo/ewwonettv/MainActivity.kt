@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -42,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingInstallAfterPermission = false
     private var isPreparing = false
     private var serviceStartSent = false
+    private var lastVpnOn = false
 
     private val vpnPrepareLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -241,7 +243,12 @@ class MainActivity : AppCompatActivity() {
         if (vpnOn) {
             isPreparing = false
             serviceStartSent = false
+            if (!lastVpnOn) {
+                lastUpdateCheckMs = 0L
+                checkForUpdate(silent = true)
+            }
         }
+        lastVpnOn = vpnOn
 
         val now = System.currentTimeMillis()
         // Keep searching silently in the background whenever pool is below internal minimum.
@@ -309,18 +316,29 @@ class MainActivity : AppCompatActivity() {
         if (!silent) toast("Проверка обновлений EwwoNet TV...")
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { TvUpdateController.checkAndDownloadIfNewer(this@MainActivity) }
+                runCatching { TvUpdateController.checkAndDownloadIfNewer(this@MainActivity) { CoreBridge.getProxyAddr() } }
             }
             updateCheckBusy = false
             result.onSuccess { upd ->
                 if (upd != null) {
                     showUpdateBanner(upd)
-                    if (!silent) toast("Загружено обновление v${upd.version}")
+                    if (!silent) {
+                        installPendingUpdate(upd)
+                    }
                 } else if (!silent) {
                     toast("У вас актуальная версия v${BuildConfig.VERSION_NAME}")
                 }
             }.onFailure { err ->
-                if (!silent) toast("Ошибка обновления: ${err.message}")
+                if (silent) {
+                    // Retry silently in 2 minutes instead of waiting 30 minutes when ISP/cold-start failed.
+                    lastUpdateCheckMs = System.currentTimeMillis() - UPDATE_CHECK_INTERVAL_MS + RETRY_AFTER_FAIL_MS
+                } else {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Ошибка обновления")
+                        .setMessage(err.message ?: "Не удалось проверить или скачать обновление.")
+                        .setPositiveButton("Закрыть", null)
+                        .show()
+                }
             }
         }
     }
@@ -360,5 +378,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000L
+        private const val RETRY_AFTER_FAIL_MS = 2 * 60 * 1000L
     }
 }
